@@ -72,3 +72,7 @@ cmake --preset jetson -B build/jetson-test -DBUILD_TESTING=ON -DCMAKE_CROSSCOMPI
 cmake --build build/jetson-test
 ctest --test-dir build/jetson-test --output-on-failure
 ```
+
+## 独立相机工具
+
+[Gemini 305 单帧采集](cameras/g305/README.md) 独立配置、编译和部署。主工程不下载相机 SDK。
