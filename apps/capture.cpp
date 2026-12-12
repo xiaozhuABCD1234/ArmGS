@@ -109,11 +109,11 @@ int main(int argc, char **argv) try {
                 auto r = session.solve(options);
                 std::cout << "ee_from_camera | RMSE " << r.rmse_m * 1000 << " mm | " << r.matches
                           << " matches | " << r.iterations << " iterations\n"
-                          << "Saved " << (root / "handeye_matrix.csv") << '\n';
+                          << "Saved " << (root / "handeye.json") << '\n';
                 continue;
             } else
                 continue;
-            if (std::filesystem::exists(root / "handeye_matrix.csv"))
+            if (std::filesystem::exists(root / "handeye.json"))
                 std::cout << "Views changed. Recalibrate to update the existing matrix.\n";
             if (once)
                 return 0;

@@ -138,7 +138,7 @@ Calibration calibrate(const std::vector<Observation> &views, const CalibrationOp
             throw std::runtime_error("nonfinite update");
         if (step.head<3>().norm() < o.tolerance_rad && step.tail<3>().norm() < o.tolerance_m)
             return {x, std::sqrt(s.cost / s.count), eig.eigenvalues()[5] / eig.eigenvalues()[0],
-                    iter, s.count};
+                    iter, s.count, o.mount, views.size()};
         // Depth-one Anderson mixing of consecutive GN maps in local rotation coordinates.
         // Discard history when extrapolation fails or a step needs backtracking.
         Pose mapped = update(x, step);

@@ -1,9 +1,24 @@
 #include "armgs/calibration_io.hpp"
 #include <iostream>
+#include <string>
 using namespace armgs::hand_eye;
+namespace {
+constexpr auto usage =
+    "Usage: calibrate DIR wrist|fixed [x,y,z,rx,ry,rz [trim [max_distance_m]]]\n"
+    "       calibrate --verify FILE\n";
+} // namespace
 int main(int argc, char **argv) try {
+    if (argc == 3 && std::string(argv[1]) == "--verify") {
+        const auto file = load_calibration(argv[2]);
+        const auto &r = file.calibration;
+        std::cout << argv[2] << ": mount=" << (r.mount == Mount::wrist ? "wrist" : "fixed")
+                  << " parent=" << parent_frame(r.mount) << " views=" << r.views
+                  << " rmse_m=" << r.rmse_m << " matches=" << r.matches
+                  << " iterations=" << r.iterations << '\n';
+        return std::cout ? 0 : 1;
+    }
     if (argc < 3 || argc > 6) {
-        std::cerr << "Usage: calibrate DIR wrist|fixed [x,y,z,rx,ry,rz [trim [max_distance_m]]]\n";
+        std::cerr << usage;
         return argc == 2 && std::string(argv[1]) == "--help" ? 0 : 2;
     }
     CalibrationOptions o;
@@ -22,7 +37,7 @@ int main(int argc, char **argv) try {
     std::cerr << (mode == "wrist" ? "ee_from_camera" : "base_from_camera") << " rmse_m=" << r.rmse_m
               << " matches=" << r.matches << " condition=" << r.condition
               << " iterations=" << r.iterations << '\n';
-    write_matrix(std::cout, r);
+    write_calibration(std::cout, r, {argv[1], session_names(argv[1])});
     return std::cout ? 0 : 1;
 } catch (const std::exception &e) {
     std::cerr << "calibrate: " << e.what() << '\n';

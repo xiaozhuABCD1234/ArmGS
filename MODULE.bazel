@@ -31,3 +31,11 @@ use_repo(crate, "crates")
 orbbec = use_repo_rule("//third_party/orbbec:repo.bzl", "orbbec")
 orbbec(name = "ob_x86", arch = "amd64", build_file = "//third_party/orbbec:sdk.BUILD", sha256 = "ea2e43166f4dd655cfc0d7428484918641e2afec8aeaf39df8cd1f00a1e4f87a")
 orbbec(name = "ob_arm", arch = "arm64", build_file = "//third_party/orbbec:sdk.BUILD", sha256 = "eac85b33785b9644108ab6147bf979073e431c1f9fa1bfd18a2c86a1642b735e")
+
+http = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http(
+    name = "nlohmann_json",
+    urls = ["https://github.com/nlohmann/json/releases/download/v3.12.0/include.zip"],
+    sha256 = "b8cb0ef2dd7f57f18933997c9934bb1fa962594f701cd5a8d3c2c80541559372",
+    build_file = "//third_party/nlohmann:json.BUILD",
+)

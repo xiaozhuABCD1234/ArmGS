@@ -99,7 +99,7 @@ captures/calib/
 ├── session_002/
 │   ├── 010/
 │   └── ...
-└── handeye_matrix.csv
+└── handeye.json
 ```
 
 每个 `session_NNN/` 是一批采集，视角目录沿用全库连续编号，不按批次重新计数，因此目录名本身就是采集顺序。换场景或重新拍摄时按 N 开新批次，旧批次保留不动。提示首行的 `2 sessions` 表示已有两批，当前批次名显示在行尾。
@@ -109,7 +109,7 @@ captures/calib/
 | 空格 | 读取 PiPER 位姿，启动 G305 并丢弃首帧，采集 RGB-D，再读一次位姿 |
 | N | 在当前根目录下新建 `session_NNN/` 并切换过去；当前批次还没有视角时重复按不会多建目录 |
 | D | 将编号最大的视角移至它所属批次内的 `.undo-XXXXXX/`，可手动移回未占用的编号 |
-| C | 用当前全部数字目录做眼在手上标定，成功后覆盖根目录的 `handeye_matrix.csv` |
+| C | 用当前全部数字目录做眼在手上标定，成功后覆盖根目录的 `handeye.json` |
 | Q | 退出，重新打开同一目录可继续采集 |
 
 拍摄前后平移变化超过 0.5 mm 或旋转变化超过 0.002 rad 时拒绝本次采集。两次读数只能检查端点差异，无法检测中途运动后回到原位，也不提供硬件同步。通过后保存第二次位姿。每组包含 `color.ppm`、`depth.pgm`、`camera.csv` 和 `pose.csv`，全部写完才发布为 `001`、`002` 等目录。若已有视角缺文件、有空文件或编号出现断档，启动时会报告路径，请先移走不完整的组。增加或撤销视角后要重新按 C 更新矩阵，失败时保留上次结果。旧版本直接放在根目录的视角目录不再接受，启动会提示移入 `session_001/`。
@@ -126,19 +126,48 @@ bazel build --config=release //:calibrate
 bazel run //cameras/g305:g305 -- --capture "$PWD/captures/calib/session_001/001"
 bazel run //robots/piper:piper -- --pose can0 > captures/calib/session_001/001/pose.csv
 # 采集完成后执行。下列初值仅演示格式，需按安装姿态替换
-bazel-bin/calibrate captures/calib wrist 0.05,0,0.03,0,0,0 > captures/calib/handeye_matrix.csv
+bazel-bin/calibrate captures/calib wrist 0.05,0,0.03,0,0,0 > captures/calib/handeye.json
 ```
 
-使用 `calibrate DIR wrist|fixed [x,y,z,rx,ry,rz [trim [max_distance_m]]]`。初值平移以米计，角度以弧度计，旋转按 Rz Ry Rx 组合。默认单位矩阵、每对保留 90% 匹配、最远保留距离 0.1 米。建议使用 release 构建。程序读取完整点云，处理高分辨率深度帧可能耗时。
+使用 `calibrate DIR wrist|fixed [x,y,z,rx,ry,rz [trim [max_distance_m]]]`。初值平移以米计，角度以弧度计，旋转按 Rz Ry Rx 组合。默认单位矩阵、每对保留 90% 匹配、最远保留距离 0.1 米。建议使用 release 构建。程序读取完整点云，处理高分辨率深度帧可能耗时。另可用 `calibrate --verify FILE` 校验已有标定文件。
 
 - **wrist** 适用于相机固连末端、场景静止。输出相机到末端的变换。基座下的相机位姿为 `T_base_ee * T_ee_camera`。
 - **fixed** 适用于外置相机、目标固连末端。输出相机到基座的变换。应先删除静止背景，可把无关深度置零。
 - 至少采集三个视角，建议从 9 个开始。绕多个非平行轴转动，相邻视角应有足够重叠。每帧使用末端到基座的位姿。确认设备欧拉角约定及末端参考点，采集期间保持静止，程序不进行时间同步。
 - 默认按 `session_NNN/` 批次顺序、批次内按数字子目录顺序读取 G305 的 `depth.pgm`、`camera.csv` 和同目录 PiPER 的 `pose.csv`。没有批次目录时兼容旧版扁平数字目录。按对齐后的彩色内参反投影，输出对应彩色相机坐标系。跳过零深度，无额外畸变校正。
 - 若 DIR 内有 `RobotPoses.dat`，则读取从 1 连续编号的 `view1d.pcd` 或 `view1.pcd` 等文件。点坐标为米，支持 float32 XYZ 的 ASCII 或小端 binary，以及参考示例带 4 字节尾部填充的 binary。每行位姿为 `rx,ry,rz,tx,ty,tz`，角度为弧度，平移为毫米，支持逗号或空白分隔。
-- 成功后标准输出为 4×4 CSV，采用列向量，平移以米计。标准错误输出保留点的 RMSE、匹配数、正规矩阵条件数与迭代次数。失败返回非零，最多迭代 100 次。配准残差不能代替外参误差，使用独立位姿验证后再接入重建。
+- 成功后标准输出为 `armgs.handeye/1` JSON 文档，标准错误输出保留点的 RMSE、匹配数、正规矩阵条件数与迭代次数。失败返回非零，最多迭代 100 次。配准残差不能代替外参误差，使用独立位姿验证后再接入重建。
 
-C++ 接口见 [hand_eye.hpp](include/armgs/hand_eye.hpp)。使用 `bazel test //tests:hand_eye_test //tests:calibrate_test` 进行离线回归测试。
+### 标定文件
+
+`handeye.json` 把矩阵和它的含义放在一起，单独拷贝或手工改数值都不会丢掉语义。交互采集按 C 时先写临时文件再原子替换，失败保留上一份结果；用 `calibrate > handeye.json` 时由 shell 截断目标文件。
+
+```json
+{
+  "schema": "armgs.handeye/1",
+  "created_utc": "2026-12-12T15:40:48Z",
+  "mount": "wrist",
+  "parent_frame": "ee",
+  "child_frame": "camera",
+  "units": "m",
+  "row_major": true,
+  "matrix": [[1.0, 0.0, 0.0, 0.05], [0.0, 1.0, 0.0, 0.0],
+             [0.0, 0.0, 1.0, 0.03], [0.0, 0.0, 0.0, 1.0]],
+  "stats": {"views": 9, "matches": 18422, "iterations": 12, "rmse_m": 0.0012, "condition": 42.5},
+  "input": {"root": "captures/calib", "sessions": ["session_001", "session_002"]},
+  "tool": {"name": "armgs", "version": "0.0.1"}
+}
+```
+
+上例的矩阵为便于阅读做了压缩。实际文件按两空格缩进、矩阵逐元素换行，diff 时能看清是哪个元素变了。
+
+- `mount` 和 `parent_frame` 共同确定矩阵方向：`wrist` 表示 `T_ee_camera`，父坐标系为 `ee`；`fixed` 表示 `T_base_camera`，父坐标系为 `base`。子坐标系固定为 `camera`。读取时会校验两者一致，并检查旋转块正交、最后一行是 `0,0,0,1`；不一致或未知 `schema` 直接报错。
+- `matrix` 为行主序 4×4，平移以米计。左乘相机坐标得到父坐标系坐标，因此 `wrist` 下基座位姿为 `T_base_ee * matrix`。
+- `stats` 记录标定时的视角数、匹配数、迭代次数、RMSE 和条件数，`input` 记录来源目录与批次。增删视角后这些值会变化，可用于判断矩阵是否过期。
+- `calibrate --verify FILE` 读取并校验文件，成功时打印挂载方式、视角数与残差，失败返回非零。
+- `captures/` 不纳入版本库。需要留档或给重建流程使用时，把 `handeye.json` 复制到受版本管理的目录，或直接以文件路径作为参数传入。
+
+C++ 接口见 [hand_eye.hpp](include/armgs/hand_eye.hpp)，标定文件读写见 [calibration_io.hpp](include/armgs/calibration_io.hpp)。使用 `bazel test //tests:hand_eye_test //tests:calibrate_test` 进行离线回归测试。
 
 ## 参与开发
 

@@ -91,13 +91,41 @@ int main() {
 
     // calibrate validates its argv before touching the filesystem.
     REQUIRE(run(calibrate_bin, {}, "", io).status == 2);
-    REQUIRE(run(calibrate_bin, {"--help"}, "", io).status == 0);
+    const auto calibrate_help = run(calibrate_bin, {"--help"}, "", io);
+    REQUIRE(calibrate_help.status == 0);
+    REQUIRE(calibrate_help.err.find("--verify") != std::string::npos);
     const auto bad_mount = run(calibrate_bin, {io.string(), "sideways"}, "", io);
     REQUIRE(bad_mount.status == 1);
     REQUIRE(bad_mount.err.find("expected wrist or fixed") != std::string::npos);
     const auto missing = run(calibrate_bin, {(scratch / "absent").string(), "wrist"}, "", io);
     REQUIRE(missing.status == 1);
     REQUIRE(missing.err.find("cannot open") != std::string::npos);
+
+    // --verify accepts a semantic calibration file and rejects a broken one.
+    const auto calibration = io / "handeye.json";
+    std::ofstream(calibration) << R"({
+  "schema": "armgs.handeye/1",
+  "created_utc": "2026-12-12T15:40:48Z",
+  "mount": "wrist",
+  "parent_frame": "ee",
+  "child_frame": "camera",
+  "units": "m",
+  "row_major": true,
+  "matrix": [[1.0, 0.0, 0.0, 0.05], [0.0, 1.0, 0.0, 0.0],
+             [0.0, 0.0, 1.0, 0.03], [0.0, 0.0, 0.0, 1.0]],
+  "stats": {"views": 9, "matches": 1234, "iterations": 12, "rmse_m": 0.0012, "condition": 42.5},
+  "input": {"root": "captures/calib", "sessions": ["session_001"]},
+  "tool": {"name": "armgs", "version": "0.0.1"}
+})";
+    const auto verified = run(calibrate_bin, {"--verify", calibration.string()}, "", io);
+    REQUIRE(verified.status == 0);
+    REQUIRE(verified.out.find("mount=wrist") != std::string::npos);
+    REQUIRE(verified.out.find("views=9") != std::string::npos);
+    std::ofstream(io / "corrupt.json") << "{}";
+    const auto corrupt = run(calibrate_bin, {"--verify", (io / "corrupt.json").string()}, "", io);
+    REQUIRE(corrupt.status == 1);
+    REQUIRE(corrupt.err.find("missing field: schema") != std::string::npos);
+    REQUIRE(run(calibrate_bin, {"--verify"}, "", io).status == 2);
 
     // capture advertises its key bindings and rejects a bad initial pose.
     const auto help = run(capture_bin, {"--help"}, "", io);
@@ -130,7 +158,7 @@ int main() {
     REQUIRE(quit.out.find("1 session") != std::string::npos);
     REQUIRE(quit.out.find("Archived") != std::string::npos);
     REQUIRE(!fs::exists(output / "session_001" / "001"));
-    REQUIRE(!fs::exists(output / "handeye_matrix.csv"));
+    REQUIRE(!fs::exists(output / "handeye.json"));
     bool archived = false;
     for (const auto &entry : fs::recursive_directory_iterator(output))
         archived |= entry.path().filename().string().starts_with(".undo-");

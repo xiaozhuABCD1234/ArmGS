@@ -63,6 +63,7 @@ pkg_tar(
         "@eigen//:COPYING.APACHE",
         "@eigen//:COPYING.BSD",
         "@eigen//:COPYING.MPL2",
+        "@nlohmann_json//:LICENSE.MIT",
     ],
     package_dir = "licenses",
     mode = "0644",

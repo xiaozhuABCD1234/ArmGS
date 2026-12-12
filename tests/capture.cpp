@@ -123,9 +123,20 @@ int main() {
     const auto result = resumed.solve({});
     REQUIRE(result.rmse_m < 1e-8);
     REQUIRE(result.matches > 0);
-    const auto matrix = root / "handeye_matrix.csv";
+    REQUIRE(result.mount == hand_eye::Mount::wrist);
+    REQUIRE(result.views == 4);
+    const auto matrix = root / "handeye.json";
     REQUIRE(fs::file_size(matrix) > 0);
     const auto bytes = fs::file_size(matrix);
+    // The file keeps the meaning of the matrix and the batches it came from.
+    const auto saved = hand_eye::load_calibration(matrix);
+    REQUIRE(saved.calibration.mount == hand_eye::Mount::wrist);
+    REQUIRE(saved.calibration.views == 4);
+    REQUIRE(saved.calibration.matches == result.matches);
+    REQUIRE(saved.calibration.rmse_m == result.rmse_m);
+    const std::vector<std::string> batches{"session_001", "session_002"};
+    REQUIRE(saved.source.sessions == batches);
+    REQUIRE(saved.source.root == root.string());
 
     // Undo archives the newest view inside its own batch and removes it.
     const auto archived = resumed.undo();

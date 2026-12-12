@@ -37,7 +37,8 @@ cc_library(
     srcs = ["src/calibration_io.cpp"],
     hdrs = ["include/armgs/calibration_io.hpp"],
     includes = ["include"],
-    deps = [":hand_eye"],
+    local_defines = ["ARMGS_VERSION=\\\"" + module_version() + "\\\""],
+    deps = [":hand_eye", "@nlohmann_json//:json"],
     visibility = ["//tests:__pkg__"],
 )
 

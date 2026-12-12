@@ -196,14 +196,18 @@ hand_eye::Calibration CaptureSession::solve(const hand_eye::CalibrationOptions &
     if (size() < 3)
         throw std::runtime_error("need at least three views");
     auto r = hand_eye::calibrate(hand_eye::dataset(root), options);
+    hand_eye::Source source;
+    source.root = root.string();
+    for (const auto &batch : batches)
+        source.sessions.push_back(batch.second.filename().string());
     Scratch tmp(root);
-    auto path = tmp.dir / "matrix.csv";
+    auto path = tmp.dir / "handeye.json";
     std::ofstream out;
     out.exceptions(std::ios::badbit | std::ios::failbit);
     out.open(path);
-    hand_eye::write_matrix(out, r);
+    hand_eye::write_calibration(out, r, source);
     out.close();
-    fs::rename(path, root / "handeye_matrix.csv");
+    fs::rename(path, root / "handeye.json");
     return r;
 }
 } // namespace armgs

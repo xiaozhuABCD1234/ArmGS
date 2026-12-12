@@ -25,6 +25,8 @@ struct Calibration {
     double condition;
     int iterations;
     std::size_t matches;
+    Mount mount = Mount::wrist; // names the parent frame the matrix refers to
+    std::size_t views = 0;      // observations that produced the result
 };
 // Local trimmed point-to-point ICP. Throws on invalid data, degeneracy or nonconvergence.
 Calibration calibrate(const std::vector<Observation> &views,
