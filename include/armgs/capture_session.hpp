@@ -6,16 +6,24 @@
 #include <map>
 
 namespace armgs {
+// Views live in <root>/session_NNN/MMM and keep a single running index across
+// sessions, so the numbering records acquisition order.
 class CaptureSession {
   public:
     explicit CaptureSession(std::filesystem::path root);
     std::size_t size() const { return frames.size(); }
+    std::size_t sessions() const { return batches.size(); }
+    const std::filesystem::path &current() const { return active; }
+    std::filesystem::path new_session();
     std::filesystem::path capture(Camera &camera, const std::function<Pose()> &read);
     std::filesystem::path undo();
     hand_eye::Calibration solve(const hand_eye::CalibrationOptions &options);
 
   private:
+    std::filesystem::path ensure_session();
     std::filesystem::path root;
-    std::map<unsigned long, std::filesystem::path> frames;
+    std::map<unsigned long, std::filesystem::path> batches; // session index -> directory
+    std::map<unsigned long, std::filesystem::path> frames;  // view index -> directory
+    std::filesystem::path active;
 };
 } // namespace armgs

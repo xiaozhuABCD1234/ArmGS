@@ -35,7 +35,8 @@ int main(int argc, char **argv) try {
             std::cout << "Usage: capture [--output DIR] [--can can0] [--initial x,y,z,rx,ry,rz]\n"
                          "               [--trim 0.9] [--max-distance 0.1] [--once]\n"
                       << "G305 + PiPER wrist calibration. Initial pose in metres and radians.\n"
-                      << "Space: capture   D: archive last   C: calibrate   Q: quit\n";
+                      << "Space: capture   N: new session   D: archive last   C: calibrate\n"
+                      << "Q: quit\n";
             return 0;
         }
         if (arg == "--once") {
@@ -74,10 +75,15 @@ int main(int argc, char **argv) try {
     std::cout << "G305 + PiPER (" << can << ") | wrist | " << std::filesystem::absolute(root)
               << '\n';
     for (;;) {
-        if (!once)
-            std::cout << session.size()
-                      << " views   [Space] Capture   [D] Archive last   [C] Calibrate   [Q] Quit"
+        if (!once) {
+            std::cout << session.size() << " views | " << session.sessions()
+                      << (session.sessions() == 1 ? " session" : " sessions");
+            if (!session.current().empty())
+                std::cout << " | " << session.current().filename().string();
+            std::cout << "\n[Space] Capture\n[N]     New session\n[D]     Archive last\n"
+                         "[C]     Calibrate\n[Q]     Quit"
                       << std::endl;
+        }
         int c = once ? ' ' : key();
         if (c == EOF || c == 3 || c == 4 || c == 'q' || c == 'Q')
             return 0;
@@ -86,6 +92,15 @@ int main(int argc, char **argv) try {
                 std::cout << "Capturing... hold still." << std::endl;
                 auto dir = session.capture(camera, read_pose);
                 std::cout << "Saved " << dir << '\n';
+            } else if (c == 'n' || c == 'N') {
+                auto before = session.current();
+                auto dir = session.new_session();
+                if (dir == before)
+                    std::cout << "Already capturing into empty " << dir.filename().string()
+                              << ".\n";
+                else
+                    std::cout << "New session " << dir.filename().string() << ".\n";
+                continue;
             } else if (c == 'd' || c == 'D') {
                 auto dir = session.undo();
                 std::cout << "Archived " << dir << '\n';

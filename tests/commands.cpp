@@ -103,6 +103,15 @@ int main() {
     const auto help = run(capture_bin, {"--help"}, "", io);
     REQUIRE(help.status == 0);
     REQUIRE(help.out.find("Space: capture") != std::string::npos);
+    REQUIRE(help.out.find("N: new session") != std::string::npos);
+
+    // A new batch is announced once; pressing N again must not add another.
+    const auto fresh = scratch / "fresh";
+    const auto batch = run(capture_bin, {"--output", fresh.string()}, "NNq", io);
+    REQUIRE(batch.status == 0);
+    REQUIRE(batch.out.find("New session session_001") != std::string::npos);
+    REQUIRE(batch.out.find("Already capturing into empty session_001") != std::string::npos);
+    REQUIRE(fs::is_directory(fresh / "session_001"));
 
     const auto output = scratch / "calib";
     const auto invalid =
@@ -110,19 +119,20 @@ int main() {
     REQUIRE(invalid.status == 1);
     REQUIRE(!fs::exists(output));
 
-    // Quitting after C archives the existing view, leaving the directory empty.
-    REQUIRE(fs::create_directories(output / "001"));
+    // Quitting after C archives the existing view, leaving the batch empty.
+    fs::create_directories(output / "session_001" / "001");
     for (auto name : {"color.ppm", "depth.pgm", "camera.csv", "pose.csv"})
-        std::ofstream(output / "001" / name) << "placeholder\n";
+        std::ofstream(output / "session_001" / "001" / name) << "placeholder\n";
     const auto quit = run(capture_bin, {"--output", output.string()}, "cDq", io);
     REQUIRE(quit.err.find("need at least three views") != std::string::npos);
     // The view counter is progress output and stays on stdout.
     REQUIRE(quit.out.find("0 views") != std::string::npos);
+    REQUIRE(quit.out.find("1 session") != std::string::npos);
     REQUIRE(quit.out.find("Archived") != std::string::npos);
-    REQUIRE(!fs::exists(output / "001"));
+    REQUIRE(!fs::exists(output / "session_001" / "001"));
     REQUIRE(!fs::exists(output / "handeye_matrix.csv"));
     bool archived = false;
-    for (const auto &entry : fs::directory_iterator(output))
+    for (const auto &entry : fs::recursive_directory_iterator(output))
         archived |= entry.path().filename().string().starts_with(".undo-");
     REQUIRE(archived);
 }

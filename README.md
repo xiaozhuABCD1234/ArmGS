@@ -90,16 +90,31 @@ bazel-bin/capture --can can0 --output captures/calib
 
 手动换位并等机械臂停稳后按空格，看到 `Saved` 再换位。程序只读取位姿，不发送运动指令。建议先采集 9～15 个多轴旋转且相邻画面有充分重叠的视角。终端快捷键无需回车。
 
+```text
+captures/calib/
+├── session_001/
+│   ├── 001/
+│   ├── ...
+│   └── 009/
+├── session_002/
+│   ├── 010/
+│   └── ...
+└── handeye_matrix.csv
+```
+
+每个 `session_NNN/` 是一批采集，视角目录沿用全库连续编号，不按批次重新计数，因此目录名本身就是采集顺序。换场景或重新拍摄时按 N 开新批次，旧批次保留不动。提示首行的 `2 sessions` 表示已有两批，当前批次名显示在行尾。
+
 | 按键 | 操作 |
 | --- | --- |
 | 空格 | 读取 PiPER 位姿，启动 G305 并丢弃首帧，采集 RGB-D，再读一次位姿 |
-| D | 将编号最大的视角移至输出目录内的 `.undo-XXXXXX/`，可手动移回未占用的编号 |
-| C | 用当前全部数字目录做眼在手上标定，成功后覆盖输出目录的 `handeye_matrix.csv` |
+| N | 在当前根目录下新建 `session_NNN/` 并切换过去；当前批次还没有视角时重复按不会多建目录 |
+| D | 将编号最大的视角移至它所属批次内的 `.undo-XXXXXX/`，可手动移回未占用的编号 |
+| C | 用当前全部数字目录做眼在手上标定，成功后覆盖根目录的 `handeye_matrix.csv` |
 | Q | 退出，重新打开同一目录可继续采集 |
 
-拍摄前后平移变化超过 0.5 mm 或旋转变化超过 0.002 rad 时拒绝本次采集。两次读数只能检查端点差异，无法检测中途运动后回到原位，也不提供硬件同步。通过后保存第二次位姿。每组包含 `color.ppm`、`depth.pgm`、`camera.csv` 和 `pose.csv`，全部写完才发布为 `001`、`002` 等目录。若已有数字目录缺文件或有空文件，启动时会报告路径，请先移走不完整的组。增加或撤销视角后要重新按 C 更新矩阵，失败时保留上次结果。
+拍摄前后平移变化超过 0.5 mm 或旋转变化超过 0.002 rad 时拒绝本次采集。两次读数只能检查端点差异，无法检测中途运动后回到原位，也不提供硬件同步。通过后保存第二次位姿。每组包含 `color.ppm`、`depth.pgm`、`camera.csv` 和 `pose.csv`，全部写完才发布为 `001`、`002` 等目录。若已有视角缺文件、有空文件或编号出现断档，启动时会报告路径，请先移走不完整的组。增加或撤销视角后要重新按 C 更新矩阵，失败时保留上次结果。旧版本直接放在根目录的视角目录不再接受，启动会提示移入 `session_001/`。
 
-默认使用 `can0` 和当前工作目录下的 `captures/calib`。可加 `--once` 采一组后退出；用 `--initial x,y,z,rx,ry,rz` 指定标定初值（米、弧度），用 `--trim`、`--max-distance` 调整匹配比例与最远距离。离线测试执行 `bazel test //:capture_test //:capture_cli_test`。
+默认使用 `can0` 和当前工作目录下的 `captures/calib`。可加 `--once` 采一组后退出；用 `--initial x,y,z,rx,ry,rz` 指定标定初值（米、弧度），用 `--trim`、`--max-distance` 调整匹配比例与最远距离。离线测试执行 `bazel test //tests:capture_test //tests:commands_test`。
 
 ## 离线手眼标定
 
@@ -108,10 +123,10 @@ bazel-bin/capture --can can0 --output captures/calib
 ```sh
 bazel build --config=release //:calibrate
 # 在同一静止位姿下采集一组，换位后依次保存到 002、003 等目录
-bazel run //cameras/g305:g305 -- --capture "$PWD/captures/calib/001"
-bazel run //robots/piper:piper -- --pose can0 > captures/calib/001/pose.csv
+bazel run //cameras/g305:g305 -- --capture "$PWD/captures/calib/session_001/001"
+bazel run //robots/piper:piper -- --pose can0 > captures/calib/session_001/001/pose.csv
 # 采集完成后执行。下列初值仅演示格式，需按安装姿态替换
-bazel-bin/calibrate captures/calib wrist 0.05,0,0.03,0,0,0 > handeye_matrix.csv
+bazel-bin/calibrate captures/calib wrist 0.05,0,0.03,0,0,0 > captures/calib/handeye_matrix.csv
 ```
 
 使用 `calibrate DIR wrist|fixed [x,y,z,rx,ry,rz [trim [max_distance_m]]]`。初值平移以米计，角度以弧度计，旋转按 Rz Ry Rx 组合。默认单位矩阵、每对保留 90% 匹配、最远保留距离 0.1 米。建议使用 release 构建。程序读取完整点云，处理高分辨率深度帧可能耗时。
@@ -119,7 +134,7 @@ bazel-bin/calibrate captures/calib wrist 0.05,0,0.03,0,0,0 > handeye_matrix.csv
 - **wrist** 适用于相机固连末端、场景静止。输出相机到末端的变换。基座下的相机位姿为 `T_base_ee * T_ee_camera`。
 - **fixed** 适用于外置相机、目标固连末端。输出相机到基座的变换。应先删除静止背景，可把无关深度置零。
 - 至少采集三个视角，建议从 9 个开始。绕多个非平行轴转动，相邻视角应有足够重叠。每帧使用末端到基座的位姿。确认设备欧拉角约定及末端参考点，采集期间保持静止，程序不进行时间同步。
-- 默认按数字子目录顺序读取 G305 的 `depth.pgm`、`camera.csv` 和同目录 PiPER 的 `pose.csv`。按对齐后的彩色内参反投影，输出对应彩色相机坐标系。跳过零深度，无额外畸变校正。
+- 默认按 `session_NNN/` 批次顺序、批次内按数字子目录顺序读取 G305 的 `depth.pgm`、`camera.csv` 和同目录 PiPER 的 `pose.csv`。没有批次目录时兼容旧版扁平数字目录。按对齐后的彩色内参反投影，输出对应彩色相机坐标系。跳过零深度，无额外畸变校正。
 - 若 DIR 内有 `RobotPoses.dat`，则读取从 1 连续编号的 `view1d.pcd` 或 `view1.pcd` 等文件。点坐标为米，支持 float32 XYZ 的 ASCII 或小端 binary，以及参考示例带 4 字节尾部填充的 binary。每行位姿为 `rx,ry,rz,tx,ty,tz`，角度为弧度，平移为毫米，支持逗号或空白分隔。
 - 成功后标准输出为 4×4 CSV，采用列向量，平移以米计。标准错误输出保留点的 RMSE、匹配数、正规矩阵条件数与迭代次数。失败返回非零，最多迭代 100 次。配准残差不能代替外参误差，使用独立位姿验证后再接入重建。
 

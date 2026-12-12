@@ -83,6 +83,38 @@ Observation frame(const fs::path &dir) {
     return view;
 }
 
+std::map<unsigned long, fs::path> numbered_views(const fs::path &dir) {
+    std::map<unsigned long, fs::path> files;
+    for (auto &file : fs::directory_iterator(dir)) {
+        auto name = file.path().filename().string();
+        if (name.find_first_not_of("0123456789") != std::string::npos)
+            continue;
+        check(files.emplace(std::stoul(name), file.path()).second, "duplicate view index");
+    }
+    return files;
+}
+
+// Session directories in batch order. Capture writes session_NNN/MMM, but the
+// reader also accepts the older flat MMM layout when no session exists.
+std::vector<fs::path> session_dirs(const fs::path &root) {
+    std::map<unsigned long, fs::path> found;
+    for (auto &entry : fs::directory_iterator(root)) {
+        auto name = entry.path().filename().string();
+        if (!name.starts_with("session_"))
+            continue;
+        auto suffix = name.substr(std::char_traits<char>::length("session_"));
+        check(!suffix.empty() && suffix.find_first_not_of("0123456789") == std::string::npos,
+              "invalid session directory: " + name);
+        check(entry.is_directory() && !entry.is_symlink(), "session is not a directory: " + name);
+        check(found.emplace(std::stoul(suffix), entry.path()).second,
+              "duplicate session: " + name);
+    }
+    std::vector<fs::path> dirs;
+    for (auto &[id, path] : found)
+        dirs.push_back(path);
+    return dirs;
+}
+
 // Restrict the binary layout to float32 XYZ, optionally with PCL alignment padding.
 Cloud pcd(const fs::path &path) {
     auto f = open_file(path);
@@ -126,13 +158,23 @@ Cloud pcd(const fs::path &path) {
 } // namespace
 std::vector<Observation> dataset(const fs::path &dir) {
     bool legacy = fs::exists(dir / "RobotPoses.dat");
-    std::regex pattern(legacy ? R"(view([0-9]+)d?\.pcd)" : R"(([0-9]+))");
     std::map<unsigned long, fs::path> files;
-    for (auto &file : fs::directory_iterator(dir)) {
-        auto name = file.path().filename().string();
-        std::smatch m;
-        if (std::regex_match(name, m, pattern))
-            check(files.emplace(std::stoul(m[1]), file.path()).second, "duplicate view index");
+    if (legacy) {
+        std::regex pattern(R"(view([0-9]+)d?\.pcd)");
+        for (auto &file : fs::directory_iterator(dir)) {
+            auto name = file.path().filename().string();
+            std::smatch m;
+            if (std::regex_match(name, m, pattern))
+                check(files.emplace(std::stoul(m[1]), file.path()).second, "duplicate view index");
+        }
+    } else {
+        auto batches = session_dirs(dir);
+        if (batches.empty())
+            files = numbered_views(dir);
+        else
+            for (auto &batch : batches)
+                for (auto &[id, path] : numbered_views(batch))
+                    check(files.emplace(id, path).second, "duplicate view index");
     }
     std::vector<Observation> views;
     std::ifstream poses;
