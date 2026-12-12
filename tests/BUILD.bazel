@@ -47,6 +47,7 @@ cc_test(
     deps = [
         ":support",
         "//:capture_session",
+        "@nlohmann_json//:json",
     ],
 )
 

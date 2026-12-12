@@ -47,7 +47,7 @@ cc_library(
     srcs = ["src/capture_session.cpp"],
     hdrs = ["include/armgs/capture_session.hpp"],
     includes = ["include"],
-    deps = [":calibration_io", "//cameras/g305:camera", "//robots/piper:driver"],
+    deps = [":calibration_io", "//cameras/g305:camera", "//robots/piper:driver", "@nlohmann_json//:json"],
     visibility = ["//tests:__pkg__"],
 )
 

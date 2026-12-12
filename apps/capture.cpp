@@ -1,6 +1,7 @@
 #include "armgs/camera/g305.hpp"
 #include "armgs/capture_session.hpp"
 #include <iostream>
+#include <optional>
 #include <termios.h>
 #include <unistd.h>
 
@@ -26,6 +27,9 @@ int key() {
 } // namespace
 int main(int argc, char **argv) try {
     std::filesystem::path root = "captures/calib";
+    bool explicit_root = false;
+    std::optional<std::filesystem::path> dataset, handeye;
+    bool export_only = false;
     std::string can = "can0";
     armgs::hand_eye::CalibrationOptions options;
     bool once = false;
@@ -34,10 +38,16 @@ int main(int argc, char **argv) try {
         if (arg == "--help") {
             std::cout << "Usage: capture [--output DIR] [--can can0] [--initial x,y,z,rx,ry,rz]\n"
                          "               [--trim 0.9] [--max-distance 0.1] [--once]\n"
+                         "       capture --3dgs NEW_DIR --output RAW_DIR [--handeye FILE] [--can can0] [--export-only]\n"
+                      << "3DGS: Q exports Nerfstudio data; default calibration: captures/calib/handeye.json\n"
                       << "G305 + PiPER wrist calibration. Initial pose in metres and radians.\n"
                       << "Space: capture   N: new session   D: archive last   C: calibrate\n"
                       << "Q: quit\n";
             return 0;
+        }
+        if (arg == "--export-only") {
+            export_only = true;
+            continue;
         }
         if (arg == "--once") {
             once = true;
@@ -45,9 +55,14 @@ int main(int argc, char **argv) try {
         }
         if (++i >= argc)
             throw std::invalid_argument("missing value for " + arg);
-        if (arg == "--output")
+        if (arg == "--3dgs")
+            dataset = argv[i];
+        else if (arg == "--handeye")
+            handeye = argv[i];
+        else if (arg == "--output") {
             root = argv[i];
-        else if (arg == "--can")
+            explicit_root = true;
+        } else if (arg == "--can")
             can = argv[i];
         else if (arg == "--initial")
             options.initial = armgs::hand_eye::parse_initial(argv[i]);
@@ -58,9 +73,32 @@ int main(int argc, char **argv) try {
         else
             throw std::invalid_argument("unknown option: " + arg);
     }
+    if (!dataset && (handeye || export_only))
+        throw std::invalid_argument("--handeye and --export-only require --3dgs");
+    if (dataset && !explicit_root)
+        throw std::invalid_argument("--3dgs requires --output RAW_DIR");
     if (root.empty() || can.empty() || can.size() >= 16)
         throw std::invalid_argument("invalid output or CAN interface");
+    std::optional<armgs::hand_eye::Calibration> calibration;
+    if (dataset) {
+        if (dataset->empty() || std::filesystem::exists(*dataset) || once)
+            throw std::invalid_argument("--3dgs requires a new directory and cannot use --once");
+        if (export_only && !std::filesystem::is_directory(root))
+            throw std::invalid_argument("missing raw capture directory");
+        auto file = handeye.value_or("captures/calib/handeye.json");
+        calibration = armgs::hand_eye::load_calibration(file).calibration;
+        if (calibration->mount != armgs::hand_eye::Mount::wrist)
+            throw std::invalid_argument("3DGS requires wrist calibration");
+    }
     armgs::CaptureSession session(root);
+    auto export_dataset = [&] {
+        session.export_3dgs(*dataset, *calibration);
+        std::cout << "Exported " << session.size() << " views to " << *dataset << '\n';
+    };
+    if (export_only) {
+        export_dataset();
+        return 0;
+    }
     armgs::G305 camera;
     auto read_pose = [&] {
         armgs::Pose p{};
@@ -81,10 +119,12 @@ int main(int argc, char **argv) try {
             if (!session.current().empty())
                 std::cout << " | " << session.current().filename().string();
             std::cout << "\n[Space] Capture\n[N]     New session\n[D]     Archive last\n"
-                         "[C]     Calibrate\n[Q]     Quit"
+                      << (dataset ? "[Q]     Export 3DGS and quit" : "[C]     Calibrate\n[Q]     Quit")
                       << std::endl;
         }
         int c = once ? ' ' : key();
+        if (dataset && (c == 'q' || c == 'Q') && session.size())
+            export_dataset();
         if (c == EOF || c == 3 || c == 4 || c == 'q' || c == 'Q')
             return 0;
         try {
@@ -104,7 +144,7 @@ int main(int argc, char **argv) try {
             } else if (c == 'd' || c == 'D') {
                 auto dir = session.undo();
                 std::cout << "Archived " << dir << '\n';
-            } else if (c == 'c' || c == 'C') {
+            } else if (!dataset && (c == 'c' || c == 'C')) {
                 std::cout << "Calibrating..." << std::endl;
                 auto r = session.solve(options);
                 std::cout << "ee_from_camera | RMSE " << r.rmse_m * 1000 << " mm | " << r.matches
@@ -113,7 +153,7 @@ int main(int argc, char **argv) try {
                 continue;
             } else
                 continue;
-            if (std::filesystem::exists(root / "handeye.json"))
+            if (!dataset && std::filesystem::exists(root / "handeye.json"))
                 std::cout << "Views changed. Recalibrate to update the existing matrix.\n";
             if (once)
                 return 0;

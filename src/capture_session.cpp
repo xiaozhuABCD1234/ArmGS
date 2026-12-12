@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iomanip>
+#include <nlohmann/json.hpp>
 #include <sstream>
 #include <unistd.h>
 
@@ -178,6 +179,50 @@ fs::path CaptureSession::capture(Camera &camera, const std::function<Pose()> &re
     }
     frames.emplace(last + 1, target);
     return target;
+}
+void CaptureSession::export_3dgs(const fs::path &destination,
+                                 const hand_eye::Calibration &calibration) const {
+    if (frames.empty() || calibration.mount != hand_eye::Mount::wrist)
+        throw std::runtime_error("3DGS requires captured views and wrist calibration");
+    auto target = fs::absolute(destination).lexically_normal();
+    if (!target.has_filename())
+        target = target.parent_path();
+    if (fs::exists(target))
+        throw std::runtime_error("dataset already exists: " + target.string());
+    fs::create_directories(target.parent_path());
+    Scratch tmp(target.parent_path());
+    auto dataset = tmp.dir / "dataset";
+    fs::create_directories(dataset / "images");
+    using nlohmann::json;
+    json doc{{"camera_model", "OPENCV"}, {"frames", json::array()}};
+    for (const auto &[id, dir] : frames) {
+        auto meta = hand_eye::read_metadata(dir);
+        auto image = dir / "color.ppm";
+        std::ifstream input(image, std::ios::binary);
+        auto header = "P6\n" + std::to_string(meta.width) + " " +
+                      std::to_string(meta.height) + "\n255\n";
+        std::string actual(header.size(), '\0');
+        if (!input.read(actual.data(), actual.size()) || actual != header ||
+            fs::file_size(image) != header.size() + 3ULL * meta.width * meta.height)
+            throw std::runtime_error("invalid RGB image: " + image.string());
+        auto path = "images/" + indexed("frame_", id) + ".ppm";
+        fs::copy_file(image, dataset / path);
+        Eigen::Matrix4d matrix = (meta.base_from_ee * calibration.camera_to_parent).matrix();
+        matrix.middleCols<2>(1) *= -1;
+        json rows = json::array();
+        for (int row = 0; row < 4; ++row)
+            rows.push_back({matrix(row, 0), matrix(row, 1), matrix(row, 2), matrix(row, 3)});
+        doc["frames"].push_back({{"file_path", path}, {"transform_matrix", rows},
+                                 {"w", meta.width}, {"h", meta.height}, {"fl_x", meta.fx},
+                                 {"fl_y", meta.fy}, {"cx", meta.cx}, {"cy", meta.cy}});
+    }
+    std::ofstream out;
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out.open(dataset / "transforms.json");
+    out << doc.dump(2) << '\n';
+    out.close();
+    if (renameat2(AT_FDCWD, dataset.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE))
+        throw std::system_error(errno, std::generic_category(), "publish dataset");
 }
 fs::path CaptureSession::undo() {
     if (frames.empty())

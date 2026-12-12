@@ -2,6 +2,7 @@
 #include "support.hpp"
 #include <fstream>
 #include <numbers>
+#include <nlohmann/json.hpp>
 
 namespace {
 namespace fs = std::filesystem;
@@ -112,6 +113,18 @@ int main() {
     pose.values[4] = 0;
     pose.values[3] = pi;
     REQUIRE(session.capture(camera, [&] { return pose; }) == root / "session_002" / "004");
+    auto destination = scratch / "scene";
+    hand_eye::Calibration wrist{hand_eye::Pose::Identity(), 0, 1, 1, 6};
+    wrist.camera_to_parent.translation().z() = 0.25;
+    CaptureSession(root).export_3dgs(destination, wrist);
+    auto views = nlohmann::json::parse(std::ifstream(destination / "transforms.json")).at("frames");
+    REQUIRE(views.size() == 4);
+    REQUIRE(views[0]["fl_x"] == 10);
+    REQUIRE(views[0]["transform_matrix"][1][1] == -1);
+    REQUIRE(views[0]["transform_matrix"][2][2] == -1);
+    REQUIRE(views[1]["transform_matrix"][2][3] == 1.75);
+    REQUIRE(fs::is_regular_file(destination / views[3]["file_path"].get<std::string>()));
+    require_throws([&] { session.export_3dgs(destination, wrist); }, "overwrite dataset");
 
     // Reloading keeps both batches, their numbering and the current batch.
     CaptureSession resumed(root);

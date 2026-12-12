@@ -5,6 +5,12 @@
 #include <string>
 #include <vector>
 namespace armgs::hand_eye {
+struct ViewMetadata {
+    Pose base_from_ee;
+    int width, height;
+    double fx, fy, cx, cy, mm_per_unit;
+};
+ViewMetadata read_metadata(const std::filesystem::path &dir);
 std::vector<Observation> dataset(const std::filesystem::path &dir);
 Pose parse_initial(const std::string &value);
 double parse_number(const std::string &value);

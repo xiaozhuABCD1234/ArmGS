@@ -140,6 +140,23 @@ int main() {
     REQUIRE(batch.out.find("New session session_001") != std::string::npos);
     REQUIRE(batch.out.find("Already capturing into empty session_001") != std::string::npos);
     REQUIRE(fs::is_directory(fresh / "session_001"));
+    const auto view = fresh / "session_001" / "001";
+    fs::create_directory(view);
+    std::ofstream(view / "pose.csv") << "x_m,y_m,z_m,rx_rad,ry_rad,rz_rad,can_us,host_us\n"
+                                       "0,0,0,0,0,0,1,2\n";
+    std::ofstream(view / "camera.csv") << "width,height,fx,fy,cx,cy,mm_per_unit,color_us,depth_us\n"
+                                         "1,1,10,10,0,0,1,3,4\n";
+    std::ofstream(view / "depth.pgm") << "P5\n1 1\n65535\nAB";
+    const auto scene = scratch / "scene";
+    const std::vector<std::string> args{"--output", fresh.string(), "--3dgs", scene.string(),
+                                        "--handeye", calibration.string(), "--export-only"};
+    std::ofstream(view / "color.ppm") << "P6\n1 1\n255\nAB";
+    REQUIRE(run(capture_bin, args, "", io).status != 0);
+    REQUIRE(!fs::exists(scene));
+    std::ofstream(view / "color.ppm") << "P6\n1 1\n255\nABC";
+    REQUIRE(run(capture_bin, args, "", io).status == 0);
+    REQUIRE(read(scene / "images/frame_001.ppm") == read(view / "color.ppm"));
+    REQUIRE(read(scene / "transforms.json").find("0.05") != std::string::npos);
 
     const auto output = scratch / "calib";
     const auto invalid =

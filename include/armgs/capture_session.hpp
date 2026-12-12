@@ -17,6 +17,8 @@ class CaptureSession {
     std::filesystem::path new_session();
     std::filesystem::path capture(Camera &camera, const std::function<Pose()> &read);
     std::filesystem::path undo();
+    void export_3dgs(const std::filesystem::path &destination,
+                     const hand_eye::Calibration &calibration) const;
     hand_eye::Calibration solve(const hand_eye::CalibrationOptions &options);
 
   private:

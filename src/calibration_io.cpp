@@ -65,20 +65,29 @@ Pose pose(const std::vector<double> &v, bool legacy = false) {
     t.translation() = Map<const Vector3d>(v.data() + (legacy ? 3 : 0)) * (legacy ? 0.001 : 1.);
     return t;
 }
-Observation frame(const fs::path &dir) {
+} // namespace
+ViewMetadata read_metadata(const fs::path &dir) {
     auto p = open_file(dir / "pose.csv");
     check(line(p) == "x_m,y_m,z_m,rx_rad,ry_rad,rz_rad,can_us,host_us",
           "expected PiPER pose header");
-    Observation view{pose(numbers(line(p), 8)), {}};
+    auto transform = pose(numbers(line(p), 8));
     check((p >> std::ws).eof(), "expected one pose");
     auto f = open_file(dir / "camera.csv");
     check(line(f) == "width,height,fx,fy,cx,cy,mm_per_unit,color_us,depth_us",
           "invalid camera header");
     auto c = numbers(line(f), 9);
+    check((f >> std::ws).eof() && c[0] >= 1 && c[1] >= 1 && c[0] <= 16384 && c[1] <= 16384 &&
+              std::floor(c[0]) == c[0] && std::floor(c[1]) == c[1] && c[2] > 0 && c[3] > 0 && c[6] > 0,
+          "invalid camera metadata");
+    return {transform, int(c[0]), int(c[1]), c[2], c[3], c[4], c[5], c[6]};
+}
+namespace {
+Observation frame(const fs::path &dir) {
+    auto meta = read_metadata(dir);
+    Observation view{meta.base_from_ee, {}};
     auto depth = open_file(dir / "depth.pgm");
     int w, h;
-    check(line(depth) == "P5" && (depth >> w >> h) && w == c[0] && h == c[1] && w > 0 && h > 0 &&
-              w <= 16384 && h <= 16384 && c[2] > 0 && c[3] > 0 && c[6] > 0 && line(depth).empty() &&
+    check(line(depth) == "P5" && (depth >> w >> h) && w == meta.width && h == meta.height && line(depth).empty() &&
               line(depth) == "65535",
           "invalid G305 depth metadata");
     for (int y = 0; y < h; ++y)
@@ -86,9 +95,9 @@ Observation frame(const fs::path &dir) {
             int hi = depth.get(), lo = depth.get();
             if (lo < 0)
                 throw std::runtime_error("truncated depth image");
-            double z = (hi * 256 + lo) * c[6] * 0.001;
+            double z = (hi * 256 + lo) * meta.mm_per_unit * 0.001;
             if (z > 0)
-                view.points.emplace_back((x - c[4]) * z / c[2], (y - c[5]) * z / c[3], z);
+                view.points.emplace_back((x - meta.cx) * z / meta.fx, (y - meta.cy) * z / meta.fy, z);
         }
     return view;
 }
