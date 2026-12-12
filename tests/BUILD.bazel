@@ -59,12 +59,12 @@ cc_test(
     data = [
         "//:armgs",
         "//:calibrate",
-        "//:capture",
+        "//:calibrate_capture",
     ],
     env = {
         "ARMGS_BIN": "$(rootpath //:armgs)",
         "CALIBRATE_BIN": "$(rootpath //:calibrate)",
-        "CAPTURE_BIN": "$(rootpath //:capture)",
+        "CALIBRATE_CAPTURE_BIN": "$(rootpath //:calibrate_capture)",
     },
     deps = [":support"],
 )

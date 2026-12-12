@@ -27,7 +27,7 @@ bazel run //:armgs -- --preview
 | 视角规划 | //:core、//:armgs | 输出 144 个角度，非机器人运动轨迹 |
 | 相机 | //cameras/g305:camera、:driver、:g305 | [G305 独立编译和采集](cameras/g305/README.md) |
 | 机械臂 | //robots/piper:driver、:piper | C++ 调用 Rust，单次读取位姿 |
-| 交互采集 | //:capture | [G305 与 PiPER 配对采集](#交互采集) |
+| 标定采集 | //:calibrate_capture | [G305 与 PiPER 配对采集](#标定采集) |
 | 手眼标定 | //:hand_eye、//:calibrate | [离线点云标定](#离线手眼标定) |
 | 部署 | //deploy:armgs、//deploy:g305 | 完整包或仅相机 |
 
@@ -47,7 +47,7 @@ bin/armgs --preview > views.csv
 bin/g305 --help
 bin/piper --help
 bin/calibrate --help
-bin/capture --help
+bin/calibrate_capture --help
 ```
 
 本机包使用 `bazel build --config=release //deploy:armgs`。bazel-bin 指向最近构建配置，切换配置前复制所需发布包。包中保留 bin、lib、shared 和许可文件的相对路径。
@@ -84,25 +84,25 @@ bazel run //robots/piper:piper -- --pose can0
 先按下节完成腕部手眼标定，保持相机安装位置不变。每个静态场景使用独立的原始目录，不要混入标定帧。
 
 ```sh
-bazel build --config=release //:capture
-bazel-bin/capture --output captures/statue --3dgs datasets/statue --handeye captures/calib/handeye.json
+bazel build --config=release //:calibrate_capture
+bazel-bin/calibrate_capture --output captures/statue --3dgs datasets/statue --handeye captures/calib/handeye.json
 ```
 
 手动从不同高度绕物体换位，保持相邻画面重叠。停稳后按空格拍一帧，看到 `Saved` 再移动。`D` 归档上一帧，`N` 在同一场景新开一批，`Q` 导出所有未归档帧并退出。中断后可用同一原始目录续拍。导出目标必须是新目录；只想重新导出时无需连接设备：
 
 ```sh
-bazel-bin/capture --output captures/statue --3dgs datasets/statue-v2 --export-only
+bazel-bin/calibrate_capture --output captures/statue --3dgs datasets/statue-v2 --export-only
 ```
 
 默认标定文件为 `captures/calib/handeye.json`。导出采用 Nerfstudio 格式：`images/*.ppm` 为无损 RGB，`transforms.json` 包含逐帧针孔内参和相机到机械臂基座的位姿（米，OpenGL 相机轴）。不做畸变校正，深度和时间戳保留在原始目录。未生成 COLMAP 稀疏模型或初始点云。
 
-## 交互采集
+## 标定采集
 
-适用于固定在 PiPER 末端的 G305。连接一台相机并配置好 CAN 接口后，从仓库根目录启动。部署包中使用 `bin/capture`。设备在按空格时才会打开。
+适用于固定在 PiPER 末端的 G305。连接一台相机并配置好 CAN 接口后，从仓库根目录启动。部署包中使用 `bin/calibrate_capture`。设备在按空格时才会打开。
 
 ```sh
-bazel build --config=release //:capture
-bazel-bin/capture --can can0 --output captures/calib
+bazel build --config=release //:calibrate_capture
+bazel-bin/calibrate_capture --can can0 --output captures/calib
 ```
 
 手动换位并等机械臂停稳后按空格，看到 `Saved` 再换位。程序只读取位姿，不发送运动指令。建议先采集 9～15 个多轴旋转且相邻画面有充分重叠的视角。终端快捷键无需回车。
@@ -157,7 +157,7 @@ bazel-bin/calibrate captures/calib wrist 0.05,0,0.03,0,0,0 > captures/calib/hand
 
 ### 标定文件
 
-`handeye.json` 把矩阵和它的含义放在一起，单独拷贝或手工改数值都不会丢掉语义。交互采集按 C 时先写临时文件再原子替换，失败保留上一份结果；用 `calibrate > handeye.json` 时由 shell 截断目标文件。
+`handeye.json` 把矩阵和它的含义放在一起，单独拷贝或手工改数值都不会丢掉语义。标定采集按 C 时先写临时文件再原子替换，失败保留上一份结果；用 `calibrate > handeye.json` 时由 shell 截断目标文件。旧版本的 `handeye_matrix.csv` 不再被读取，也不会自动迁移；升级后请重新标定一次生成 `handeye.json`。
 
 ```json
 {

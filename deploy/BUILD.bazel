@@ -36,7 +36,7 @@ pkg_tar(
 
 pkg_tar(
     name = "plan_bin",
-    srcs = ["//:armgs", "//:calibrate", "//:capture"],
+    srcs = ["//:armgs", "//:calibrate", "//:calibrate_capture"],
     package_dir = "bin",
 )
 pkg_tar(

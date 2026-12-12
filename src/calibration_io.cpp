@@ -11,6 +11,7 @@
 #include <map>
 #include <nlohmann/json.hpp>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string_view>
 
@@ -175,7 +176,11 @@ Cloud pcd(const fs::path &path) {
     return points;
 }
 } // namespace
-std::vector<Observation> dataset(const fs::path &dir) {
+std::vector<Observation> dataset(const fs::path &dir, Source *source) {
+    if (source) {
+        source->root = dir.string();
+        source->sessions.clear();
+    }
     bool legacy = fs::exists(dir / "RobotPoses.dat");
     std::map<unsigned long, fs::path> files;
     if (legacy) {
@@ -188,12 +193,16 @@ std::vector<Observation> dataset(const fs::path &dir) {
         }
     } else {
         auto batches = session_dirs(dir);
-        if (batches.empty())
+        if (batches.empty()) {
             files = numbered_views(dir);
-        else
-            for (auto &batch : batches)
+        } else {
+            if (source)
+                for (const auto &batch : batches)
+                    source->sessions.push_back(batch.filename().string());
+            for (const auto &batch : batches)
                 for (auto &[id, path] : numbered_views(batch))
                     check(files.emplace(id, path).second, "duplicate view index");
+        }
     }
     std::vector<Observation> views;
     std::ifstream poses;
@@ -215,15 +224,10 @@ std::vector<Observation> dataset(const fs::path &dir) {
     return views;
 }
 
+std::vector<Observation> dataset(const fs::path &dir) { return dataset(dir, nullptr); }
+
 Pose parse_initial(const std::string &value) { return pose(numbers(value, 6)); }
 double parse_number(const std::string &value) { return numbers(value, 1)[0]; }
-
-std::vector<std::string> session_names(const fs::path &root) {
-    std::vector<std::string> names;
-    for (const auto &dir : session_dirs(root))
-        names.push_back(dir.filename().string());
-    return names;
-}
 
 namespace {
 using nlohmann::json;
@@ -242,14 +246,36 @@ std::string utc_now() {
     return text;
 }
 
+int two_digits(const std::string &text, std::size_t at) {
+    const char high = text[at];
+    const char low = text[at + 1];
+    if (!std::isdigit(static_cast<unsigned char>(high)) ||
+        !std::isdigit(static_cast<unsigned char>(low)))
+        return -1;
+    return (high - '0') * 10 + (low - '0');
+}
+
 bool utc_timestamp(const std::string &text) {
     if (text.size() != 20 || text[4] != '-' || text[7] != '-' || text[10] != 'T' ||
         text[13] != ':' || text[16] != ':' || text[19] != 'Z')
         return false;
-    for (std::size_t i : {0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18})
-        if (!std::isdigit(static_cast<unsigned char>(text[i])))
-            return false;
-    return true;
+    const int century = two_digits(text, 0);
+    const int decade = two_digits(text, 2);
+    const int month = two_digits(text, 5);
+    const int day = two_digits(text, 8);
+    const int hour = two_digits(text, 11);
+    const int minute = two_digits(text, 14);
+    const int second = two_digits(text, 17);
+    if (century < 0 || decade < 0 || month < 0 || day < 0 || hour < 0 || minute < 0 ||
+        second < 0)
+        return false;
+    const int year = century * 100 + decade;
+    if (year < 1 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 ||
+        second > 59)
+        return false;
+    static constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return day <= days[month - 1] + (month == 2 && leap ? 1 : 0);
 }
 
 bool session_name(const std::string &name) {
@@ -297,23 +323,50 @@ bool flag_field(const json &doc, const char *key) {
     check(value.is_boolean(), std::string("expected true or false: ") + key);
     return value.get<bool>();
 }
+
+// Semantic checks shared by the writer and the reader, so a file this library
+// writes always passes its own validation.
+void validate_transform(const Eigen::Matrix4d &matrix) {
+    check(matrix.allFinite(), "matrix values must be finite numbers");
+    check((matrix.row(3) - Eigen::RowVector4d(0.0, 0.0, 0.0, 1.0)).cwiseAbs().maxCoeff() <= 1e-12,
+          "matrix bottom row must be 0,0,0,1");
+    const Eigen::Matrix3d rotation = matrix.topLeftCorner<3, 3>();
+    check((rotation.transpose() * rotation - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() <=
+              1e-6,
+          "matrix rotation is not orthonormal");
+    check(rotation.determinant() > 0, "matrix rotation is not a proper rotation");
+}
+
+void validate_stats(const Calibration &r) {
+    check(r.views >= 3, "calibration needs at least three views");
+    check(r.matches >= 1, "calibration needs at least one match");
+    check(r.iterations >= 1, "calibration needs at least one iteration");
+    check(std::isfinite(r.rmse_m) && r.rmse_m >= 0, "rmse_m must be non-negative");
+    check(std::isfinite(r.condition) && r.condition >= 1, "condition must be at least one");
+}
+
+void validate_source(const Source &source) {
+    check(!source.root.empty(), "calibration source root is empty");
+    std::set<std::string> seen;
+    for (const auto &session : source.sessions) {
+        check(session_name(session), "invalid session name: " + session);
+        check(seen.insert(session).second, "duplicate session: " + session);
+    }
+}
 } // namespace
 
 const char *parent_frame(Mount mount) { return mount == Mount::wrist ? "ee" : "base"; }
 
 void write_calibration(std::ostream &out, const Calibration &r, const Source &source) {
-    check(r.views >= 3, "calibration needs at least three views");
-    check(r.matches >= 1, "calibration needs at least one match");
-    check(std::isfinite(r.rmse_m) && r.rmse_m >= 0, "invalid rmse");
-    check(std::isfinite(r.condition) && r.condition >= 1, "invalid condition number");
-    check(!source.root.empty(), "calibration source root is empty");
-    for (const auto &session : source.sessions)
-        check(session_name(session), "invalid session name: " + session);
+    const Eigen::Matrix4d transform = r.camera_to_parent.matrix();
+    validate_stats(r);
+    validate_transform(transform);
+    validate_source(source);
     ordered_json matrix = ordered_json::array();
     for (Eigen::Index row = 0; row < 4; ++row) {
         ordered_json values = ordered_json::array();
         for (Eigen::Index column = 0; column < 4; ++column)
-            values.push_back(r.camera_to_parent.matrix()(row, column));
+            values.push_back(transform(row, column));
         matrix.push_back(std::move(values));
     }
     ordered_json doc;
@@ -372,19 +425,12 @@ CalibrationFile read_calibration(std::istream &in) {
         check(values.is_array() && values.size() == 4, "each matrix row must have four values");
         for (Eigen::Index column = 0; column < 4; ++column) {
             const auto &value = values[static_cast<std::size_t>(column)];
-            check(value.is_number() && std::isfinite(value.get<double>()),
-                  "matrix values must be finite numbers");
+            check(value.is_number(), "matrix values must be finite numbers");
             transform(row, column) = value.get<double>();
         }
     }
-    check((transform.row(3) - Eigen::RowVector4d(0, 0, 0, 1)).cwiseAbs().maxCoeff() <= 1e-12,
-          "matrix bottom row must be 0,0,0,1");
-    const Eigen::Matrix3d rotation = transform.topLeftCorner<3, 3>();
-    check((rotation.transpose() * rotation - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() <=
-              1e-6,
-          "matrix rotation is not orthonormal");
-    check(rotation.determinant() > 0, "matrix rotation is not a proper rotation");
-    file.calibration.camera_to_parent.linear() = rotation;
+    validate_transform(transform);
+    file.calibration.camera_to_parent.linear() = transform.topLeftCorner<3, 3>();
     file.calibration.camera_to_parent.translation() = transform.topRightCorner<3, 1>();
 
     const auto &stats = member(doc, "stats");
@@ -397,11 +443,7 @@ CalibrationFile read_calibration(std::istream &in) {
     file.calibration.iterations = static_cast<int>(iterations);
     file.calibration.rmse_m = number_field(stats, "rmse_m");
     file.calibration.condition = number_field(stats, "condition");
-    check(file.calibration.views >= 3, "calibration needs at least three views");
-    check(file.calibration.matches >= 1, "calibration needs at least one match");
-    check(file.calibration.iterations >= 1, "calibration needs at least one iteration");
-    check(file.calibration.rmse_m >= 0, "rmse_m must be non-negative");
-    check(file.calibration.condition >= 1, "condition must be at least one");
+    validate_stats(file.calibration);
 
     const auto &input = member(doc, "input");
     check(input.is_object(), "input must be an object");
@@ -410,10 +452,9 @@ CalibrationFile read_calibration(std::istream &in) {
     check(sessions.is_array(), "input.sessions must be an array");
     for (const auto &session : sessions) {
         check(session.is_string(), "input.sessions must contain strings");
-        const auto name = session.get<std::string>();
-        check(session_name(name), "invalid session name: " + name);
-        file.source.sessions.push_back(name);
+        file.source.sessions.push_back(session.get<std::string>());
     }
+    validate_source(file.source);
 
     const auto &tool = member(doc, "tool");
     check(tool.is_object(), "tool must be an object");

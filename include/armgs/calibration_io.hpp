@@ -1,6 +1,7 @@
 #pragma once
 #include "armgs/hand_eye.hpp"
 #include <filesystem>
+#include <istream>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -11,15 +12,19 @@ struct ViewMetadata {
     double fx, fy, cx, cy, mm_per_unit;
 };
 ViewMetadata read_metadata(const std::filesystem::path &dir);
-std::vector<Observation> dataset(const std::filesystem::path &dir);
-Pose parse_initial(const std::string &value);
-double parse_number(const std::string &value);
 
 // Provenance recorded next to the matrix: where the views came from.
 struct Source {
     std::string root;                  // capture root as passed on the command line
     std::vector<std::string> sessions; // batch directory names, empty for flat layouts
 };
+
+std::vector<Observation> dataset(const std::filesystem::path &dir);
+// Same, and records the root and the batch directories that were actually read.
+std::vector<Observation> dataset(const std::filesystem::path &dir, Source *source);
+Pose parse_initial(const std::string &value);
+double parse_number(const std::string &value);
+
 // The armgs.handeye/1 document. created_utc and tool are written by this library
 // and only reported back when reading an existing file.
 struct CalibrationFile {
@@ -30,7 +35,6 @@ struct CalibrationFile {
     std::string tool_version;
 };
 
-std::vector<std::string> session_names(const std::filesystem::path &root);
 // Frame names recorded for a mount: wrist -> ee, fixed -> base. The child is
 // always camera, so the pair spells out the transform the matrix encodes.
 const char *parent_frame(Mount mount);

@@ -1,4 +1,4 @@
-// Command-line contracts for the armgs, calibrate and capture binaries.
+// Command-line contracts for the armgs, calibrate and calibrate_capture binaries.
 // Each binary runs as a child process so exit codes and streams are observed
 // exactly as a user would see them.
 #include "support.hpp"
@@ -71,7 +71,7 @@ std::size_t lines(const std::string &text) {
 int main() {
     const char *plan_bin = std::getenv("ARMGS_BIN");
     const char *calibrate_bin = std::getenv("CALIBRATE_BIN");
-    const char *capture_bin = std::getenv("CAPTURE_BIN");
+    const char *capture_bin = std::getenv("CALIBRATE_CAPTURE_BIN");
     REQUIRE(plan_bin && calibrate_bin && capture_bin);
     TempDir scratch("armgs-commands");
     const auto io = scratch / "io";
@@ -94,6 +94,7 @@ int main() {
     const auto calibrate_help = run(calibrate_bin, {"--help"}, "", io);
     REQUIRE(calibrate_help.status == 0);
     REQUIRE(calibrate_help.err.find("--verify") != std::string::npos);
+    REQUIRE(run(calibrate_bin, {"--help", "extra"}, "", io).status == 0);
     const auto bad_mount = run(calibrate_bin, {io.string(), "sideways"}, "", io);
     REQUIRE(bad_mount.status == 1);
     REQUIRE(bad_mount.err.find("expected wrist or fixed") != std::string::npos);
@@ -126,8 +127,12 @@ int main() {
     REQUIRE(corrupt.status == 1);
     REQUIRE(corrupt.err.find("missing field: schema") != std::string::npos);
     REQUIRE(run(calibrate_bin, {"--verify"}, "", io).status == 2);
+    const auto verify_extra =
+        run(calibrate_bin, {"--verify", calibration.string(), "extra"}, "", io);
+    REQUIRE(verify_extra.status == 2);
+    REQUIRE(verify_extra.err.find("--verify FILE") != std::string::npos);
 
-    // capture advertises its key bindings and rejects a bad initial pose.
+    // calibrate_capture advertises its bindings and rejects a bad initial pose.
     const auto help = run(capture_bin, {"--help"}, "", io);
     REQUIRE(help.status == 0);
     REQUIRE(help.out.find("Space: capture") != std::string::npos);
