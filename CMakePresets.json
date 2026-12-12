@@ -12,11 +12,21 @@
       }
     },
     {"name": "debug", "inherits": "base", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}},
-    {"name": "release", "inherits": "base", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}}
+    {"name": "release", "inherits": "base", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}},
+    {
+      "name": "jetson",
+      "inherits": "release",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/jetson.cmake",
+      "cacheVariables": {
+        "CMAKE_EXE_LINKER_FLAGS": "-static",
+        "BUILD_TESTING": false
+      }
+    }
   ],
   "buildPresets": [
     {"name": "debug", "configurePreset": "debug"},
-    {"name": "release", "configurePreset": "release"}
+    {"name": "release", "configurePreset": "release"},
+    {"name": "jetson", "configurePreset": "jetson"}
   ],
   "testPresets": [
     {"name": "debug", "configurePreset": "debug", "output": {"outputOnFailure": true}},

@@ -45,3 +45,30 @@ ctest --preset debug
 ## 参与开发
 
 首次克隆后在仓库根目录执行 `git config --local core.hooksPath .githooks` 启用提交检查。分支、提交和评审流程见 [贡献指南](CONTRIBUTING.md)。
+
+## Jetson 交叉编译
+
+在 x86_64 Ubuntu 开发机安装交叉编译器（本机已安装可跳过），然后在项目根目录执行：
+
+```sh
+sudo apt install g++-aarch64-linux-gnu
+cmake --preset jetson
+cmake --build --preset jetson --target package
+```
+
+将 build/jetson/ArmGS-0.0.1-Linux-aarch64.tar.gz 复制到运行 64 位 ARM Linux 的 Jetson，在设备上执行：
+
+```sh
+tar -xzf ArmGS-0.0.1-Linux-aarch64.tar.gz
+./ArmGS-0.0.1-Linux-aarch64/bin/armgs --preview > views.csv
+```
+
+当前 CPU 示例默认静态链接，部署时无需另装 C++ 运行库。接入 CUDA 或动态设备 SDK 时需移除预设中的 -static，使用与目标 JetPack 匹配的工具链和 sysroot，并在实机上验证。
+
+发布预设关闭测试。开发机安装 qemu-user-static 后可在独立目录模拟运行 ARM 测试：
+
+```sh
+cmake --preset jetson -B build/jetson-test -DBUILD_TESTING=ON -DCMAKE_CROSSCOMPILING_EMULATOR=/usr/bin/qemu-aarch64-static
+cmake --build build/jetson-test
+ctest --test-dir build/jetson-test --output-on-failure
+```
