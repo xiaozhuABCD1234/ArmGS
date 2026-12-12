@@ -1,4 +1,3 @@
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -30,10 +29,17 @@ cc_binary(
 
 cc_test(size = "small", name = "camera_test", srcs = ["tests/camera.cpp"], deps = [":driver"])
 
-sh_test(
+cc_test(
     name = "camera_cli_test",
-    srcs = ["tests/cli.sh"],
-    args = ["$(location :g305)"],
-    data = [":g305"],
     size = "small",
+    srcs = ["tests/commands.cpp"],
+    data = [":g305"],
+    env = {"G305_BIN": "$(rootpath :g305)"},
+    deps = [":test_support"],
+)
+
+cc_library(
+    name = "test_support",
+    testonly = True,
+    hdrs = ["tests/test_support.hpp"],
 )

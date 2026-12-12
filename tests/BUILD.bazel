@@ -1,0 +1,69 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+package(default_visibility = ["//visibility:private"])
+
+# Shared assertions and scratch directories; every test depends on it.
+cc_library(
+    name = "support",
+    testonly = True,
+    srcs = ["support.cpp"],
+    hdrs = ["support.hpp"],
+)
+
+cc_test(
+    name = "plan_test",
+    size = "small",
+    srcs = ["plan.cpp"],
+    deps = [
+        ":support",
+        "//:core",
+    ],
+)
+
+cc_test(
+    name = "hand_eye_test",
+    size = "small",
+    srcs = ["hand_eye.cpp"],
+    deps = [
+        ":support",
+        "//:hand_eye",
+    ],
+)
+
+cc_test(
+    name = "calibrate_test",
+    size = "small",
+    srcs = ["calibrate.cpp"],
+    deps = [
+        ":support",
+        "//:calibration_io",
+    ],
+)
+
+cc_test(
+    name = "capture_test",
+    size = "small",
+    srcs = ["capture.cpp"],
+    deps = [
+        ":support",
+        "//:capture_session",
+    ],
+)
+
+# Runs the real binaries so usage, exit codes and stream contents are covered.
+cc_test(
+    name = "commands_test",
+    size = "small",
+    srcs = ["commands.cpp"],
+    data = [
+        "//:armgs",
+        "//:calibrate",
+        "//:capture",
+    ],
+    env = {
+        "ARMGS_BIN": "$(rootpath //:armgs)",
+        "CALIBRATE_BIN": "$(rootpath //:calibrate)",
+        "CAPTURE_BIN": "$(rootpath //:capture)",
+    },
+    deps = [":support"],
+)

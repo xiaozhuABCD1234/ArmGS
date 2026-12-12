@@ -1,6 +1,13 @@
 # ArmGS
 
-ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。当前有三个独立命令行工具，分别用于生成视角、采集 RGB-D 和读取机械臂反馈。尚未实现自动联动、手眼标定或 3DGS 训练。
+ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈和离线手眼标定。尚未实现机械臂自动运动或 3DGS 训练。
+
+## 目录结构
+
+- `apps/` 只放命令行程序入口，负责解析参数、调用库和输出结果。
+- `src/` 放视角规划、手眼标定、标定文件读写和采集会话的实现，对应头文件放在 `include/armgs/`。
+- `cameras/` 和 `robots/` 分别放相机和机械臂驱动。
+- `tests/` 放主程序和库的测试。
 
 ## 在开发机上构建
 
@@ -20,6 +27,8 @@ bazel run //:armgs -- --preview
 | 视角规划 | //:core、//:armgs | 输出 144 个角度，非机器人运动轨迹 |
 | 相机 | //cameras/g305:camera、:driver、:g305 | [G305 独立编译和采集](cameras/g305/README.md) |
 | 机械臂 | //robots/piper:driver、:piper | C++ 调用 Rust，单次读取位姿 |
+| 交互采集 | //:capture | [G305 与 PiPER 配对采集](#交互采集) |
+| 手眼标定 | //:hand_eye、//:calibrate | [离线点云标定](#离线手眼标定) |
 | 部署 | //deploy:armgs、//deploy:g305 | 完整包或仅相机 |
 
 ## Jetson 部署
@@ -37,6 +46,8 @@ cd armgs-0.0.1
 bin/armgs --preview > views.csv
 bin/g305 --help
 bin/piper --help
+bin/calibrate --help
+bin/capture --help
 ```
 
 本机包使用 `bazel build --config=release //deploy:armgs`。bazel-bin 指向最近构建配置，切换配置前复制所需发布包。包中保留 bin、lib、shared 和许可文件的相对路径。
@@ -56,13 +67,63 @@ bazel build --config=jetson --repo_env=ARMGS_ORBBEC_ARM64=/absolute/sdk-arm //de
 
 ## PiPER 反馈
 
-使用 [piper-sdk-rs](https://github.com/vivym/piper-sdk-rs/tree/d36b849) 的 SocketCAN 后端。程序只提供查询入口，连接过程由上游 SDK 处理，没有实现使能或运动命令。已配置好 CAN 接口且连接设备时可执行：
+使用 [piper-sdk-rs](https://github.com/vivym/piper-sdk-rs/tree/d36b849) 的 SocketCAN 后端。程序只提供查询入口，连接过程由上游 SDK 处理，没有实现使能或运动命令。
+
+读取必须走 SDK 的 driver 层。client 层在机械臂已使能或由示教按钮保持时会将连接判定为 maintenance，并在连接析构时发送 `disable_all`，一次性读取也会让机械臂失能下坠。当前实现只读反馈帧，进程退出不发送任何控制帧。
+
+已配置好 CAN 接口且连接设备时可执行：
 
 ```sh
 bazel run //robots/piper:piper -- --pose can0
 ```
 
 成功时输出位置（米）、姿态（弧度）、CAN 和主机单调时钟时间戳（微秒）。反馈不完整或过期时返回非零状态。两种时间戳与相机时钟尚未对齐，不能直接作为同步数据集使用。
+
+## 交互采集
+
+适用于固定在 PiPER 末端的 G305。连接一台相机并配置好 CAN 接口后，从仓库根目录启动。部署包中使用 `bin/capture`。设备在按空格时才会打开。
+
+```sh
+bazel build --config=release //:capture
+bazel-bin/capture --can can0 --output captures/calib
+```
+
+手动换位并等机械臂停稳后按空格，看到 `Saved` 再换位。程序只读取位姿，不发送运动指令。建议先采集 9～15 个多轴旋转且相邻画面有充分重叠的视角。终端快捷键无需回车。
+
+| 按键 | 操作 |
+| --- | --- |
+| 空格 | 读取 PiPER 位姿，启动 G305 并丢弃首帧，采集 RGB-D，再读一次位姿 |
+| D | 将编号最大的视角移至输出目录内的 `.undo-XXXXXX/`，可手动移回未占用的编号 |
+| C | 用当前全部数字目录做眼在手上标定，成功后覆盖输出目录的 `handeye_matrix.csv` |
+| Q | 退出，重新打开同一目录可继续采集 |
+
+拍摄前后平移变化超过 0.5 mm 或旋转变化超过 0.002 rad 时拒绝本次采集。两次读数只能检查端点差异，无法检测中途运动后回到原位，也不提供硬件同步。通过后保存第二次位姿。每组包含 `color.ppm`、`depth.pgm`、`camera.csv` 和 `pose.csv`，全部写完才发布为 `001`、`002` 等目录。若已有数字目录缺文件或有空文件，启动时会报告路径，请先移走不完整的组。增加或撤销视角后要重新按 C 更新矩阵，失败时保留上次结果。
+
+默认使用 `can0` 和当前工作目录下的 `captures/calib`。可加 `--once` 采一组后退出；用 `--initial x,y,z,rx,ry,rz` 指定标定初值（米、弧度），用 `--trim`、`--max-distance` 调整匹配比例与最远距离。离线测试执行 `bazel test //:capture_test //:capture_cli_test`。
+
+## 离线手眼标定
+
+参考 [RegHEC 移植项目](https://github.com/payam-nourizadeh/eye_hand_calib_pointcloud) 的共享外参配准模型，使用 Eigen 和 nanoflann 实现。对相邻视角逐对保留最近的匹配点，用带阻尼的 Gauss–Newton、一步 Anderson 加速和回溯优化同一个外参。只做局部精化，未实现贝叶斯全局搜索。建议从机械安装尺寸估算初值。
+
+```sh
+bazel build --config=release //:calibrate
+# 在同一静止位姿下采集一组，换位后依次保存到 002、003 等目录
+bazel run //cameras/g305:g305 -- --capture "$PWD/captures/calib/001"
+bazel run //robots/piper:piper -- --pose can0 > captures/calib/001/pose.csv
+# 采集完成后执行。下列初值仅演示格式，需按安装姿态替换
+bazel-bin/calibrate captures/calib wrist 0.05,0,0.03,0,0,0 > handeye_matrix.csv
+```
+
+使用 `calibrate DIR wrist|fixed [x,y,z,rx,ry,rz [trim [max_distance_m]]]`。初值平移以米计，角度以弧度计，旋转按 Rz Ry Rx 组合。默认单位矩阵、每对保留 90% 匹配、最远保留距离 0.1 米。建议使用 release 构建。程序读取完整点云，处理高分辨率深度帧可能耗时。
+
+- **wrist** 适用于相机固连末端、场景静止。输出相机到末端的变换。基座下的相机位姿为 `T_base_ee * T_ee_camera`。
+- **fixed** 适用于外置相机、目标固连末端。输出相机到基座的变换。应先删除静止背景，可把无关深度置零。
+- 至少采集三个视角，建议从 9 个开始。绕多个非平行轴转动，相邻视角应有足够重叠。每帧使用末端到基座的位姿。确认设备欧拉角约定及末端参考点，采集期间保持静止，程序不进行时间同步。
+- 默认按数字子目录顺序读取 G305 的 `depth.pgm`、`camera.csv` 和同目录 PiPER 的 `pose.csv`。按对齐后的彩色内参反投影，输出对应彩色相机坐标系。跳过零深度，无额外畸变校正。
+- 若 DIR 内有 `RobotPoses.dat`，则读取从 1 连续编号的 `view1d.pcd` 或 `view1.pcd` 等文件。点坐标为米，支持 float32 XYZ 的 ASCII 或小端 binary，以及参考示例带 4 字节尾部填充的 binary。每行位姿为 `rx,ry,rz,tx,ty,tz`，角度为弧度，平移为毫米，支持逗号或空白分隔。
+- 成功后标准输出为 4×4 CSV，采用列向量，平移以米计。标准错误输出保留点的 RMSE、匹配数、正规矩阵条件数与迭代次数。失败返回非零，最多迭代 100 次。配准残差不能代替外参误差，使用独立位姿验证后再接入重建。
+
+C++ 接口见 [hand_eye.hpp](include/armgs/hand_eye.hpp)。使用 `bazel test //tests:hand_eye_test //tests:calibrate_test` 进行离线回归测试。
 
 ## 参与开发
 

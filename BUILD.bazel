@@ -1,4 +1,3 @@
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 
 cc_library(
@@ -17,12 +16,44 @@ cc_binary(
     visibility = ["//visibility:public"],
 )
 
-cc_test(size = "small", name = "plan_test", srcs = ["tests/plan.cpp"], deps = [":core"])
+cc_library(
+    name = "hand_eye",
+    srcs = ["src/hand_eye.cpp"],
+    hdrs = ["include/armgs/hand_eye.hpp"],
+    includes = ["include"],
+    deps = ["@eigen//:eigen", "@nanoflann//:nanoflann"],
+    visibility = ["//visibility:public"],
+)
 
-sh_test(
-    name = "plan_cli_test",
-    srcs = ["tests/plan_cli.sh"],
-    args = ["$(location :armgs)"],
-    data = [":armgs"],
-    size = "small",
+cc_binary(
+    name = "calibrate",
+    srcs = ["apps/calibrate.cpp"],
+    deps = [":calibration_io"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "calibration_io",
+    srcs = ["src/calibration_io.cpp"],
+    hdrs = ["include/armgs/calibration_io.hpp"],
+    includes = ["include"],
+    deps = [":hand_eye"],
+    visibility = ["//tests:__pkg__"],
+)
+
+cc_library(
+    name = "capture_session",
+    srcs = ["src/capture_session.cpp"],
+    hdrs = ["include/armgs/capture_session.hpp"],
+    includes = ["include"],
+    deps = [":calibration_io", "//cameras/g305:camera", "//robots/piper:driver"],
+    visibility = ["//tests:__pkg__"],
+)
+
+cc_binary(
+    name = "capture",
+    srcs = ["apps/capture.cpp"],
+    deps = [":capture_session", "//cameras/g305:driver"],
+    linkopts = ["-Wl,-rpath,$$ORIGIN/../lib"],
+    visibility = ["//visibility:public"],
 )

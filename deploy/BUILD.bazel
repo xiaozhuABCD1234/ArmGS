@@ -36,7 +36,7 @@ pkg_tar(
 
 pkg_tar(
     name = "plan_bin",
-    srcs = ["//:armgs"],
+    srcs = ["//:armgs", "//:calibrate", "//:capture"],
     package_dir = "bin",
 )
 pkg_tar(
@@ -57,7 +57,13 @@ pkg_tar(
 
 pkg_tar(
     name = "licenses",
-    srcs = ["//robots/piper:LICENSE.piper-sdk-rs"],
+    srcs = [
+        "//robots/piper:LICENSE.piper-sdk-rs",
+        "LICENSE.nanoflann",
+        "@eigen//:COPYING.APACHE",
+        "@eigen//:COPYING.BSD",
+        "@eigen//:COPYING.MPL2",
+    ],
     package_dir = "licenses",
     mode = "0644",
 )

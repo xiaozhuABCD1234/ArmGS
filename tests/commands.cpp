@@ -1,0 +1,128 @@
+// Command-line contracts for the armgs, calibrate and capture binaries.
+// Each binary runs as a child process so exit codes and streams are observed
+// exactly as a user would see them.
+#include "support.hpp"
+#include <fcntl.h>
+#include <fstream>
+#include <iterator>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+namespace {
+namespace fs = std::filesystem;
+using namespace armgs::test;
+
+std::string read(const fs::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+struct Result {
+    int status;
+    std::string out;
+    std::string err;
+};
+
+// Runs `binary args...`, feeding `input` on stdin.
+Result run(const fs::path &binary, const std::vector<std::string> &args, std::string_view input,
+           const fs::path &scratch) {
+    const auto input_path = scratch / "stdin";
+    const auto out_path = scratch / "stdout";
+    const auto err_path = scratch / "stderr";
+    std::ofstream(input_path, std::ios::binary) << input;
+
+    posix_spawn_file_actions_t actions;
+    REQUIRE(posix_spawn_file_actions_init(&actions) == 0);
+    auto open = [&](const fs::path &path, int flags, int target) {
+        REQUIRE(posix_spawn_file_actions_addopen(&actions, target, path.c_str(), flags, 0644) == 0);
+    };
+    open(input_path, O_RDONLY, STDIN_FILENO);
+    open(out_path, O_WRONLY | O_CREAT | O_TRUNC, STDOUT_FILENO);
+    open(err_path, O_WRONLY | O_CREAT | O_TRUNC, STDERR_FILENO);
+
+    std::vector<std::string> storage{binary.string()};
+    storage.insert(storage.end(), args.begin(), args.end());
+    std::vector<char *> argv;
+    for (auto &item : storage)
+        argv.push_back(item.data());
+    argv.push_back(nullptr);
+
+    pid_t pid = -1;
+    const int spawned = posix_spawn(&pid, binary.c_str(), &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    REQUIRE(spawned == 0);
+
+    int raw = 0;
+    REQUIRE(waitpid(pid, &raw, 0) == pid);
+    return {WIFEXITED(raw) ? WEXITSTATUS(raw) : -1, read(out_path), read(err_path)};
+}
+
+std::size_t lines(const std::string &text) {
+    std::size_t count = 0;
+    for (char c : text)
+        count += c == '\n';
+    return count;
+}
+} // namespace
+
+int main() {
+    const char *plan_bin = std::getenv("ARMGS_BIN");
+    const char *calibrate_bin = std::getenv("CALIBRATE_BIN");
+    const char *capture_bin = std::getenv("CAPTURE_BIN");
+    REQUIRE(plan_bin && calibrate_bin && capture_bin);
+    TempDir scratch("armgs-commands");
+    const auto io = scratch / "io";
+    REQUIRE(fs::create_directories(io));
+
+    // armgs --preview prints a header plus one row per planned view.
+    const auto preview = run(plan_bin, {"--preview"}, "", io);
+    REQUIRE(preview.status == 0);
+    REQUIRE(preview.out.starts_with("azimuth_deg,elevation_deg\n"));
+    REQUIRE(lines(preview.out) == 145); // header plus 144 views
+    REQUIRE(preview.err.find("144 views") != std::string::npos);
+
+    // Unknown flags are a usage error, not a silent success.
+    REQUIRE(run(plan_bin, {"--invalid"}, "", io).status == 2);
+    REQUIRE(run(plan_bin, {"--help"}, "", io).status == 0);
+    REQUIRE(run(plan_bin, {}, "", io).status == 0);
+
+    // calibrate validates its argv before touching the filesystem.
+    REQUIRE(run(calibrate_bin, {}, "", io).status == 2);
+    REQUIRE(run(calibrate_bin, {"--help"}, "", io).status == 0);
+    const auto bad_mount = run(calibrate_bin, {io.string(), "sideways"}, "", io);
+    REQUIRE(bad_mount.status == 1);
+    REQUIRE(bad_mount.err.find("expected wrist or fixed") != std::string::npos);
+    const auto missing = run(calibrate_bin, {(scratch / "absent").string(), "wrist"}, "", io);
+    REQUIRE(missing.status == 1);
+    REQUIRE(missing.err.find("cannot open") != std::string::npos);
+
+    // capture advertises its key bindings and rejects a bad initial pose.
+    const auto help = run(capture_bin, {"--help"}, "", io);
+    REQUIRE(help.status == 0);
+    REQUIRE(help.out.find("Space: capture") != std::string::npos);
+
+    const auto output = scratch / "calib";
+    const auto invalid =
+        run(capture_bin, {"--initial", "0,0", "--output", output.string()}, "", io);
+    REQUIRE(invalid.status == 1);
+    REQUIRE(!fs::exists(output));
+
+    // Quitting after C archives the existing view, leaving the directory empty.
+    REQUIRE(fs::create_directories(output / "001"));
+    for (auto name : {"color.ppm", "depth.pgm", "camera.csv", "pose.csv"})
+        std::ofstream(output / "001" / name) << "placeholder\n";
+    const auto quit = run(capture_bin, {"--output", output.string()}, "cDq", io);
+    REQUIRE(quit.err.find("need at least three views") != std::string::npos);
+    // The view counter is progress output and stays on stdout.
+    REQUIRE(quit.out.find("0 views") != std::string::npos);
+    REQUIRE(quit.out.find("Archived") != std::string::npos);
+    REQUIRE(!fs::exists(output / "001"));
+    REQUIRE(!fs::exists(output / "handeye_matrix.csv"));
+    bool archived = false;
+    for (const auto &entry : fs::directory_iterator(output))
+        archived |= entry.path().filename().string().starts_with(".undo-");
+    REQUIRE(archived);
+}
