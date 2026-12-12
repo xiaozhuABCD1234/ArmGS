@@ -21,8 +21,8 @@ CSV 含方位角和仰角（度），每层 36 个视角，共 4 层。摘要写
 将 build/release/ArmGS-*.tar.gz 中对应的包复制到架构、glibc 与 libstdc++ 版本兼容的 Linux 机器。以本次 x86_64 构建为例：
 
 ```sh
-tar -xzf ArmGS-0.1.0-Linux-x86_64.tar.gz
-./ArmGS-0.1.0-Linux-x86_64/bin/armgs --help
+tar -xzf ArmGS-0.0.1-Linux-x86_64.tar.gz
+./ArmGS-0.0.1-Linux-x86_64/bin/armgs --help
 ```
 
 本机也可在构建后运行 `cmake --install build/release --prefix "$HOME/.local"` 安装到用户目录。切换架构时请在目标平台重新构建。

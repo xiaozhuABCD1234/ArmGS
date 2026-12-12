@@ -51,3 +51,33 @@ refactor(core)!: 调整视角数据结构
 ## 提交评审
 
 配置远端后，将工作分支推送到自己的远端，向 main 发起合并请求。说明改动目的、测试命令和结果。涉及设备时注明型号、SDK 版本及实机验证情况，未验证项请明确列出。合并前同步主分支并重新测试，使用 squash 合并时也请遵守标题规范。
+
+## 版本管理
+
+ArmGS 从 `0.0.1` 开始，遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。主版本号为 0 表示初始开发阶段，公共接口可能变化。版本号由 CMakeLists.txt 的 project(VERSION) 指定，当前构建只使用三段数字，CPack 自动继承该版本。发布时同步更新 README 中的包名示例。
+
+## 合法语义化版本的巴科斯范式语法
+
+以下为等价的紧凑写法。引号内为字面量，字符集均为 ASCII。
+
+```bnf
+<version> ::= <core> | <core> "-" <pre> | <core> "+" <build> | <core> "-" <pre> "+" <build>
+<core> ::= <number> "." <number> "." <number>
+<number> ::= "0" | <nonzero> | <nonzero> <digits>
+<digits> ::= <digit> | <digit> <digits>
+<digit> ::= "0" | <nonzero>
+<nonzero> ::= "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+<pre> ::= <item> | <item> "." <pre>
+<item> ::= <number> | <mixed>
+<mixed> ::= <mark> | <mark> <id> | <digit> <mixed>
+<build> ::= <id> | <id> "." <build>
+<id> ::= <char> | <char> <id>
+<char> ::= <digit> | <mark>
+<mark> ::= "-" | <letter>
+<letter> ::= "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m"
+           | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z"
+           | "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "K" | "L" | "M"
+           | "N" | "O" | "P" | "Q" | "R" | "S" | "T" | "U" | "V" | "W" | "X" | "Y" | "Z"
+```
+
+例如 `0.0.1-rc.1+build.007` 合法，`0.0.01` 和 `0.0.1-rc.01` 因数字前导零不合法。
