@@ -18,17 +18,23 @@
       "inherits": "release",
       "toolchainFile": "${sourceDir}/cmake/toolchains/jetson.cmake",
       "cacheVariables": {
-        "CMAKE_EXE_LINKER_FLAGS": "-static",
+        "CMAKE_EXE_LINKER_FLAGS": "",
+        "ARMGS_STATIC_CLI": true,
         "BUILD_TESTING": false
       }
-    }
+    },
+    {"name": "release-g305", "inherits": "release", "cacheVariables": {"ARMGS_WITH_G305": true}},
+    {"name": "jetson-g305", "inherits": "jetson", "cacheVariables": {"ARMGS_WITH_G305": true}}
   ],
   "buildPresets": [
     {"name": "debug", "configurePreset": "debug"},
     {"name": "release", "configurePreset": "release"},
-    {"name": "jetson", "configurePreset": "jetson"}
+    {"name": "jetson", "configurePreset": "jetson"},
+    {"name": "release-g305", "configurePreset": "release-g305"},
+    {"name": "jetson-g305", "configurePreset": "jetson-g305"}
   ],
   "testPresets": [
+    {"name": "release-g305", "configurePreset": "release-g305", "output": {"outputOnFailure": true}},
     {"name": "debug", "configurePreset": "debug", "output": {"outputOnFailure": true}},
     {"name": "release", "configurePreset": "release", "output": {"outputOnFailure": true}}
   ]

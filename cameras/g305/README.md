@@ -1,4 +1,4 @@
-# Gemini 305 单帧采集
+# Gemini 305 驱动与采集工具
 
 此目录可单独复制构建，无需 ArmGS 主程序、ROS 或系统安装的 Orbbec SDK。
 Linux 下需要 CMake 3.21+、Ninja、dpkg-deb、C++20 编译器。以下命令均从 cameras/g305 执行。
@@ -43,4 +43,40 @@ bin/g305 --capture captures/001
 - depth.pgm 为 16 位大端 PGM。像素值乘 mm_per_unit 得到毫米深度。
 - camera.csv 保存彩色相机内参、尺寸、深度比例和两帧的设备时间戳（微秒）。
 
-离线测试仅检查命令行和合成深度编码。接入实机后需核验固件支持的流配置、深度对齐和时间戳。此工具不采集机械臂位姿。
+离线测试覆盖命令行、驱动状态、合成 RGB-D 编码、元数据和目录保护。接入实机后需核验固件支持的流配置、深度对齐和时间戳。此工具不采集机械臂位姿。
+
+## 连续采集
+
+```sh
+build/native/g305 --capture captures/session01 --count 10 --profile 848 530 30
+```
+
+只启动一次相机。多帧按 0、1、2 等子目录保存，单帧保持原目录结构。参数依次为宽、高、帧率，须同时受彩色流和深度流支持。同步写盘可能跳帧，count 表示保存数量。采集接口不保证返回机械臂停止后的首帧。
+
+## C++ 接口
+
+根工程打开 ARMGS_WITH_G305 后，在相机子目录加载之后使用 `target_link_libraries(my_app PRIVATE ArmGS::G305)`。仅需帧类型和保存功能时链接 ArmGS::Camera。自定义可执行文件随包部署时也应设置 INSTALL_RPATH 为 `$ORIGIN/../lib`。
+
+```cpp
+#include <armgs/camera/g305.hpp>
+
+void sample() {
+    armgs::G305 camera;
+    camera.start({848, 530, 30});
+    auto first = camera.capture();
+    auto second = camera.capture();
+    camera.stop();
+    armgs::save_frame(first, "captures/first");
+    armgs::save_frame(second, "captures/second");
+}
+```
+
+帧独立持有 RGB8 和小端 Y16 数据。单线程串行调用，异常通过 std::exception 报告。析构时自动停止，显式 stop 可报告停止错误。
+
+## SDK 来源
+
+以下配置参数可用于独立构建和根工程。切换来源时建议使用不同构建目录。
+
+- AUTO 默认校验并解包官方 SDK，随包安装运行库和扩展。
+- `-DARMGS_SDK_PROVIDER=LOCAL -DARMGS_ORBBEC_ROOT=/absolute/sdk` 指向含 include 和 lib 的目标架构 SDK，打包时复制 SDK 运行库及已有扩展。
+- `-DARMGS_SDK_PROVIDER=SYSTEM` 使用 CMake 搜索路径中的 SDK，目标机需自行提供 SDK 运行库及扩展。

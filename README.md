@@ -63,7 +63,7 @@ tar -xzf ArmGS-0.0.1-Linux-aarch64.tar.gz
 ./ArmGS-0.0.1-Linux-aarch64/bin/armgs --preview > views.csv
 ```
 
-当前 CPU 示例默认静态链接，部署时无需另装 C++ 运行库。接入 CUDA 或动态设备 SDK 时需移除预设中的 -static，使用与目标 JetPack 匹配的工具链和 sysroot，并在实机上验证。
+当前 CPU 示例默认静态链接，部署时无需另装 C++ 运行库。静态链接只用于 armgs 示例及其测试。g305 动态链接，部署前需核对目标系统运行库。
 
 发布预设关闭测试。开发机安装 qemu-user-static 后可在独立目录模拟运行 ARM 测试：
 
@@ -73,6 +73,19 @@ cmake --build build/jetson-test
 ctest --test-dir build/jetson-test --output-on-failure
 ```
 
-## 独立相机工具
+## 可选相机模块
 
-[Gemini 305 单帧采集](cameras/g305/README.md) 独立配置、编译和部署。主工程不下载相机 SDK。
+[Gemini 305 驱动与采集工具](cameras/g305/README.md) 独立配置、编译和部署。主工程默认不下载相机 SDK。
+
+在根目录构建含相机工具的完整发布包：
+
+```sh
+cmake --preset release-g305
+cmake --build --preset release-g305 --target package
+ctest --preset release-g305
+
+cmake --preset jetson-g305
+cmake --build --preset jetson-g305 --target package
+```
+
+两个预设开启 ARMGS_WITH_G305，分别输出到 build/release-g305 和 build/jetson-g305。包内 bin/armgs 用于视角规划，bin/g305 用于采集。设备接口、帧保存和驱动分别位于 cameras/g305/include、src/frame.cpp 和 src/g305.cpp。
