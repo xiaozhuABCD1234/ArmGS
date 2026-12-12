@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.21)
+project(ArmGS VERSION 0.1.0 LANGUAGES CXX)
+set(CMAKE_CXX_EXTENSIONS OFF)
+include(GNUInstallDirs)
+include(CTest)
+
+add_library(armgs_core STATIC src/plan.cpp)
+add_library(ArmGS::core ALIAS armgs_core)
+target_compile_features(armgs_core PUBLIC cxx_std_20)
+target_include_directories(armgs_core PUBLIC include)
+
+add_executable(armgs apps/main.cpp)
+target_link_libraries(armgs PRIVATE ArmGS::core)
+install(TARGETS armgs RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+if(BUILD_TESTING)
+    add_executable(plan_test tests/plan.cpp)
+    target_link_libraries(plan_test PRIVATE ArmGS::core)
+    add_test(NAME plan COMMAND plan_test)
+    add_test(NAME preview COMMAND armgs --preview)
+    set_tests_properties(preview PROPERTIES PASS_REGULAR_EXPRESSION "144 views")
+    add_test(NAME invalid_option COMMAND armgs --invalid)
+    set_tests_properties(invalid_option PROPERTIES WILL_FAIL TRUE)
+endif()
+
+set(CPACK_GENERATOR TGZ)
+set(CPACK_SYSTEM_NAME "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+include(CPack)
