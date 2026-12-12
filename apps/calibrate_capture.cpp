@@ -32,8 +32,10 @@ int main(int argc, char **argv) try {
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--help") {
-            std::cout << "Usage: capture [--output DIR] [--can can0] [--initial x,y,z,rx,ry,rz]\n"
-                         "               [--trim 0.9] [--max-distance 0.1] [--once]\n"
+            std::cout
+                << "Usage: calibrate_capture [--output DIR] [--can can0] "
+                   "[--initial x,y,z,rx,ry,rz]\n"
+                   "                         [--trim 0.9] [--max-distance 0.1] [--once]\n"
                       << "G305 + PiPER wrist calibration. Initial pose in metres and radians.\n"
                       << "Space: capture   N: new session   D: archive last   C: calibrate\n"
                       << "Q: quit\n";
@@ -118,12 +120,12 @@ int main(int argc, char **argv) try {
             if (once)
                 return 0;
         } catch (const std::exception &e) {
-            std::cerr << "capture: " << e.what() << '\n';
+            std::cerr << "calibrate_capture: " << e.what() << '\n';
             if (once)
                 return 1;
         }
     }
 } catch (const std::exception &e) {
-    std::cerr << "capture: " << e.what() << '\n';
+    std::cerr << "calibrate_capture: " << e.what() << '\n';
     return 1;
 }

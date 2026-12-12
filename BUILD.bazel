@@ -52,8 +52,8 @@ cc_library(
 )
 
 cc_binary(
-    name = "capture",
-    srcs = ["apps/capture.cpp"],
+    name = "calibrate_capture",
+    srcs = ["apps/calibrate_capture.cpp"],
     deps = [":capture_session", "//cameras/g305:driver"],
     linkopts = ["-Wl,-rpath,$$ORIGIN/../lib"],
     visibility = ["//visibility:public"],
