@@ -1,0 +1,27 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_static_library")
+
+rust_static_library(
+    name = "piper_ffi",
+    srcs = ["lib.rs"],
+    edition = "2024",
+    deps = ["@crates//:piper-sdk"],
+)
+
+cc_library(
+    name = "driver",
+    hdrs = ["piper.hpp"],
+    deps = [":piper_ffi"],
+    linkopts = ["-lpthread", "-ldl", "-lm"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "piper",
+    srcs = ["main.cpp"],
+    deps = [":driver"],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(size = "small", name = "ffi_test", srcs = ["test.cpp"], deps = [":driver"])
+exports_files(["LICENSE.piper-sdk-rs"])

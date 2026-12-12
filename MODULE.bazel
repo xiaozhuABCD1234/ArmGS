@@ -1,0 +1,32 @@
+module(name = "armgs", version = "0.0.1")
+
+bazel_dep(name = "rules_cc", version = "0.2.17")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_pkg", version = "1.1.0")
+bazel_dep(name = "rules_shell", version = "0.6.1")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(edition = "2024", extra_target_triples = ["aarch64-unknown-linux-gnu"])
+use_repo(rust, "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.spec(
+    package = "piper-sdk",
+    git = "https://github.com/vivym/piper-sdk-rs.git",
+    rev = "d36b849bebcc5dff5755b86117e017a21a2d7c7d",
+    default_features = False,
+    features = ["socketcan"],
+)
+crate.from_specs(
+    name = "crates",
+    lockfile = "//:Cargo.Bazel.lock",
+    cargo_lockfile = "//:Cargo.lock",
+    supported_platform_triples = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"],
+)
+use_repo(crate, "crates")
+
+orbbec = use_repo_rule("//third_party/orbbec:repo.bzl", "orbbec")
+orbbec(name = "ob_x86", arch = "amd64", build_file = "//third_party/orbbec:sdk.BUILD", sha256 = "ea2e43166f4dd655cfc0d7428484918641e2afec8aeaf39df8cd1f00a1e4f87a")
+orbbec(name = "ob_arm", arch = "arm64", build_file = "//third_party/orbbec:sdk.BUILD", sha256 = "eac85b33785b9644108ab6147bf979073e431c1f9fa1bfd18a2c86a1642b735e")

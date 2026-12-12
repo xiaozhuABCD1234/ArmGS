@@ -1,0 +1,9 @@
+build --cxxopt=-std=c++20
+build --jobs=8
+build:release -c opt
+build:debug -c dbg
+build:jetson --config=release
+build:jetson --platforms=//platforms:jetson
+build:jetson --extra_toolchains=//toolchains/jetson:cross
+test --test_output=errors
+build:system-sdk --define=orbbec_system=true

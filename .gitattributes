@@ -1,2 +1,4 @@
 * text=auto
 .githooks/* text eol=lf
+tests/*.sh text eol=lf
+cameras/g305/tests/*.sh text eol=lf

@@ -1,91 +1,69 @@
 # ArmGS
 
-机械臂多视角采集项目。当前提供 C++20 构建框架和离线视角示例。示例仅输出角度，未计算机器人运动轨迹，未接入设备或 3DGS 训练。
+ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。当前有三个独立命令行工具，分别用于生成视角、采集 RGB-D 和读取机械臂反馈。尚未实现自动联动、手眼标定或 3DGS 训练。
 
-## 快速开始
+## 在开发机上构建
 
-Linux 需要 CMake 3.21+、Ninja、支持 C++20 的编译器。Ubuntu 可安装 `sudo apt install build-essential cmake ninja-build`。当前构建无需联网下载库。
-
-```sh
-cmake --preset release
-cmake --build --preset release
-ctest --preset release
-./build/release/armgs --preview > build/views.csv
-cmake --build --preset release --target package
-```
-
-CSV 含方位角和仰角（度），每层 36 个视角，共 4 层。摘要写入标准错误。
-
-## 部署
-
-将 build/release/ArmGS-*.tar.gz 中对应的包复制到架构、glibc 与 libstdc++ 版本兼容的 Linux 机器。以本次 x86_64 构建为例：
+已验证的开发环境为 x86_64 Ubuntu 24.04、Bazel 9.3.3 和 GCC 13。使用仓库根目录的 .bazelversion 选择 Bazel。需要 Git、C++20 编译器、dpkg-deb，交叉编译另需 AArch64 GCC。Ubuntu 可执行：
 
 ```sh
-tar -xzf ArmGS-0.0.1-Linux-x86_64.tar.gz
-./ArmGS-0.0.1-Linux-x86_64/bin/armgs --help
+sudo apt install build-essential git dpkg g++-aarch64-linux-gnu
+bazel test //...
+bazel build --config=release //...
+bazel run //:armgs -- --preview
 ```
 
-本机也可在构建后运行 `cmake --install build/release --prefix "$HOME/.local"` 安装到用户目录。切换架构时请在目标平台重新构建。
+首次构建需联网获取 Bzlmod 依赖、Rust 工具链、PiPER 源码和设备 SDK。无需单独安装 Cargo。只生成视角可执行 `bazel build //:armgs`。调试时使用 `--config=debug`。
 
-## 开发
+| 功能 | Bazel 目标 | 说明 |
+| --- | --- | --- |
+| 视角规划 | //:core、//:armgs | 输出 144 个角度，非机器人运动轨迹 |
+| 相机 | //cameras/g305:camera、:driver、:g305 | [G305 独立编译和采集](cameras/g305/README.md) |
+| 机械臂 | //robots/piper:driver、:piper | C++ 调用 Rust，单次读取位姿 |
+| 部署 | //deploy:armgs、//deploy:g305 | 完整包或仅相机 |
 
-- include/armgs 和 src 组成核心静态库 ArmGS::core。新增实现文件需列入 CMakeLists.txt 的 armgs_core 源文件列表。
-- apps/main.cpp 处理命令行。设备 SDK 可按需添加独立目标，避免离线测试依赖硬件。
-- tests 存放核心测试，命令行测试由 CTest 直接运行。
-- IDE 可选 debug 或 release 预设。编译数据库位于 build/<预设>/compile_commands.json。
-
-手动分步构建：
+## Jetson 部署
 
 ```sh
-cmake --preset debug
-cmake --build --preset debug
-ctest --preset debug
+bazel build --config=jetson //deploy:armgs
 ```
+
+将 bazel-bin/deploy/armgs-0.0.1-linux-aarch64.tar.gz 复制到目标机，解压到新目录：
+
+```sh
+mkdir armgs-0.0.1
+tar -xzf armgs-0.0.1-linux-aarch64.tar.gz -C armgs-0.0.1
+cd armgs-0.0.1
+bin/armgs --preview > views.csv
+bin/g305 --help
+bin/piper --help
+```
+
+本机包使用 `bazel build --config=release //deploy:armgs`。bazel-bin 指向最近构建配置，切换配置前复制所需发布包。包中保留 bin、lib、shared 和许可文件的相对路径。
+
+jetson 配置使用 /usr/bin/aarch64-linux-gnu-* 和对应的系统头文件、库，当前没有绑定特定 JetPack sysroot。armgs 静态链接，g305 和 piper 仍依赖目标机系统库。本次构建的 g305 引用了 GLIBCXX_3.4.32，piper 引用了 GLIBC_2.39。较旧系统应使用匹配目标机的工具链和 sysroot 重新构建。QEMU 启动测试无法验证设备、CAN、USB 或目标系统 ABI。
+
+## Orbbec SDK
+
+默认自动获取 Orbbec SDK 2.10.6，校验 SHA-256，随包提供运行库、扩展和许可。也可用以下参数指定已解包的目标架构 SDK 前缀，需包含 include/libobsensor 和 lib/libOrbbecSDK.so.2。
+
+```sh
+bazel build --repo_env=ARMGS_ORBBEC_AMD64=/absolute/sdk //deploy:g305
+bazel build --config=jetson --repo_env=ARMGS_ORBBEC_ARM64=/absolute/sdk-arm //deploy:g305
+```
+
+目标机已安装 SDK 时，附加 `--config=system-sdk` 省略运行库打包。开发机仍需相应头文件和链接库，可以通过上述参数指定安装位置。
+
+## PiPER 反馈
+
+使用 [piper-sdk-rs](https://github.com/vivym/piper-sdk-rs/tree/d36b849) 的 SocketCAN 后端。程序只提供查询入口，连接过程由上游 SDK 处理，没有实现使能或运动命令。已配置好 CAN 接口且连接设备时可执行：
+
+```sh
+bazel run //robots/piper:piper -- --pose can0
+```
+
+成功时输出位置（米）、姿态（弧度）、CAN 和主机单调时钟时间戳（微秒）。反馈不完整或过期时返回非零状态。两种时间戳与相机时钟尚未对齐，不能直接作为同步数据集使用。
 
 ## 参与开发
 
-首次克隆后在仓库根目录执行 `git config --local core.hooksPath .githooks` 启用提交检查。分支、提交和评审流程见 [贡献指南](CONTRIBUTING.md)。
-
-## Jetson 交叉编译
-
-在 x86_64 Ubuntu 开发机安装交叉编译器（本机已安装可跳过），然后在项目根目录执行：
-
-```sh
-sudo apt install g++-aarch64-linux-gnu
-cmake --preset jetson
-cmake --build --preset jetson --target package
-```
-
-将 build/jetson/ArmGS-0.0.1-Linux-aarch64.tar.gz 复制到运行 64 位 ARM Linux 的 Jetson，在设备上执行：
-
-```sh
-tar -xzf ArmGS-0.0.1-Linux-aarch64.tar.gz
-./ArmGS-0.0.1-Linux-aarch64/bin/armgs --preview > views.csv
-```
-
-当前 CPU 示例默认静态链接，部署时无需另装 C++ 运行库。静态链接只用于 armgs 示例及其测试。g305 动态链接，部署前需核对目标系统运行库。
-
-发布预设关闭测试。开发机安装 qemu-user-static 后可在独立目录模拟运行 ARM 测试：
-
-```sh
-cmake --preset jetson -B build/jetson-test -DBUILD_TESTING=ON -DCMAKE_CROSSCOMPILING_EMULATOR=/usr/bin/qemu-aarch64-static
-cmake --build build/jetson-test
-ctest --test-dir build/jetson-test --output-on-failure
-```
-
-## 可选相机模块
-
-[Gemini 305 驱动与采集工具](cameras/g305/README.md) 独立配置、编译和部署。主工程默认不下载相机 SDK。
-
-在根目录构建含相机工具的完整发布包：
-
-```sh
-cmake --preset release-g305
-cmake --build --preset release-g305 --target package
-ctest --preset release-g305
-
-cmake --preset jetson-g305
-cmake --build --preset jetson-g305 --target package
-```
-
-两个预设开启 ARMGS_WITH_G305，分别输出到 build/release-g305 和 build/jetson-g305。包内 bin/armgs 用于视角规划，bin/g305 用于采集。设备接口、帧保存和驱动分别位于 cameras/g305/include、src/frame.cpp 和 src/g305.cpp。
+阅读 [贡献指南](CONTRIBUTING.md)，在仓库根目录运行 `git config --local core.hooksPath .githooks` 启用提交检查。

@@ -1,0 +1,63 @@
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+
+config_setting(
+    name = "system_sdk",
+    define_values = {"orbbec_system": "true"},
+)
+
+_CAMERA = [":camera_bin"] + select({
+    ":system_sdk": [],
+    "//conditions:default": [":orbbec"],
+})
+
+pkg_tar(
+    name = "camera_bin",
+    srcs = ["//cameras/g305:g305"],
+    package_dir = "bin",
+)
+
+pkg_tar(
+    name = "orbbec",
+    deps = select({
+        "@platforms//cpu:aarch64": ["@ob_arm//:runtime_tar"],
+        "@platforms//cpu:x86_64": ["@ob_x86//:runtime_tar"],
+    }),
+)
+
+pkg_tar(
+    name = "g305",
+    package_file_name = select({
+        "@platforms//cpu:aarch64": "g305-" + module_version() + "-linux-aarch64.tar.gz",
+        "@platforms//cpu:x86_64": "g305-" + module_version() + "-linux-x86_64.tar.gz",
+    }),
+    extension = "tar.gz",
+    deps = _CAMERA,
+)
+
+pkg_tar(
+    name = "plan_bin",
+    srcs = ["//:armgs"],
+    package_dir = "bin",
+)
+pkg_tar(
+    name = "armgs",
+    package_file_name = select({
+        "@platforms//cpu:aarch64": "armgs-" + module_version() + "-linux-aarch64.tar.gz",
+        "@platforms//cpu:x86_64": "armgs-" + module_version() + "-linux-x86_64.tar.gz",
+    }),
+    extension = "tar.gz",
+    deps = _CAMERA + [":plan_bin", ":piper_bin", ":licenses"],
+)
+
+pkg_tar(
+    name = "piper_bin",
+    srcs = ["//robots/piper:piper"],
+    package_dir = "bin",
+)
+
+pkg_tar(
+    name = "licenses",
+    srcs = ["//robots/piper:LICENSE.piper-sdk-rs"],
+    package_dir = "licenses",
+    mode = "0644",
+)

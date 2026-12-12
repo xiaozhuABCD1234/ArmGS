@@ -1,0 +1,28 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+cc_library(
+    name = "core",
+    srcs = ["src/plan.cpp"],
+    hdrs = ["include/armgs/plan.hpp"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "armgs",
+    srcs = ["apps/main.cpp"],
+    deps = [":core"],
+    linkopts = select({"@platforms//cpu:aarch64": ["-static"], "//conditions:default": []}),
+    visibility = ["//visibility:public"],
+)
+
+cc_test(size = "small", name = "plan_test", srcs = ["tests/plan.cpp"], deps = [":core"])
+
+sh_test(
+    name = "plan_cli_test",
+    srcs = ["tests/plan_cli.sh"],
+    args = ["$(location :armgs)"],
+    data = [":armgs"],
+    size = "small",
+)

@@ -17,12 +17,25 @@ git switch -c feat/camera-preview
 使用 C++20，沿用现有四空格缩进。新增功能或修复应包含对应测试。硬件相关改动请保留离线测试路径。构建与部署说明见 [README](README.md)。
 
 ```sh
-cmake --preset debug
-cmake --build --preset debug
-ctest --preset debug
+bazel test //...
+bazel build --config=release //...
+bazel build --config=jetson //deploy:armgs
 ```
 
 将采集数据和数据集分别放在根目录 captures/ 和 datasets/ 下。提交前检查暂存内容，排除设备凭据、本机配置和大文件。
+
+## Bazel 依赖
+
+新增模块时声明 BUILD.bazel 目标及直接依赖。用最小可见范围隔离内部实现，保持设备访问与离线测试分离。Rust 通过 C ABI 暴露固定布局结构体，禁止异常或 panic 跨越语言边界。
+
+修改 PiPER 提交号或 Cargo 依赖后，在根目录执行以下命令并复核锁文件差异。常规构建无需重新解析版本。
+
+```sh
+CARGO_BAZEL_REPIN=true bazel build //robots/piper:piper
+bazel test //...
+```
+
+提交 MODULE.bazel.lock、Cargo.lock、Cargo.Bazel.lock。更新 Orbbec 时同步核对两个架构的发布文件、SHA-256 和解包路径。
 
 ## 提交规范
 
@@ -54,7 +67,7 @@ refactor(core)!: 调整视角数据结构
 
 ## 版本管理
 
-ArmGS 从 `0.0.1` 开始，遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。主版本号为 0 表示初始开发阶段，公共接口可能变化。版本号由 CMakeLists.txt 的 project(VERSION) 指定，当前构建只使用三段数字，CPack 自动继承该版本。发布时同步更新 README 中的包名示例。
+ArmGS 从 `0.0.1` 开始，遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。主版本号为 0 表示初始开发阶段，公共接口可能变化。版本号由 MODULE.bazel 的 module(version) 指定，发布包通过 module_version() 读取。发布时同步更新 README 中的包名示例。
 
 ## 合法语义化版本的巴科斯范式语法
 

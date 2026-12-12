@@ -1,7 +1,6 @@
 /build/
-/CMakeUserPresets.json
 /compile_commands.json
-/cmake-build-*/
 /.cache/
 /captures/
 /datasets/
+/bazel-*

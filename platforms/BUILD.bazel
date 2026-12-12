@@ -1,0 +1,4 @@
+platform(
+    name = "jetson",
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:aarch64"],
+)
