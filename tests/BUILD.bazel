@@ -58,12 +58,33 @@ cc_test(
     data = [
         "//:armgs",
         "//:calibrate",
-        "//:capture",
+        "//:calibrate_capture",
     ],
     env = {
         "ARMGS_BIN": "$(rootpath //:armgs)",
         "CALIBRATE_BIN": "$(rootpath //:calibrate)",
-        "CAPTURE_BIN": "$(rootpath //:capture)",
+        "CALIBRATE_CAPTURE_BIN": "$(rootpath //:calibrate_capture)",
     },
     deps = [":support"],
+)
+
+cc_test(
+    name = "scan_test",
+    size = "small",
+    srcs = ["scan.cpp"],
+    deps = [":support", "//:scan", "@nlohmann_json//:json"],
+)
+
+cc_test(
+    name = "orbit_test",
+    size = "small",
+    srcs = ["orbit.cpp"],
+    deps = [":support", "//:scan"],
+)
+
+cc_test(
+    name = "kinematics_test",
+    size = "small",
+    srcs = ["kinematics.cpp"],
+    deps = [":support", "//:scan"],
 )

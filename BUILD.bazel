@@ -52,9 +52,42 @@ cc_library(
 )
 
 cc_binary(
-    name = "capture",
-    srcs = ["apps/capture.cpp"],
+    name = "calibrate_capture",
+    srcs = ["apps/calibrate_capture.cpp"],
     deps = [":capture_session", "//cameras/g305:driver"],
+    linkopts = ["-Wl,-rpath,$$ORIGIN/../lib"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "scan",
+    srcs = ["src/kinematics.cpp", "src/orbit.cpp", "src/scan.cpp"],
+    hdrs = ["include/armgs/kinematics.hpp", "include/armgs/orbit.hpp", "include/armgs/scan.hpp"],
+    includes = ["include"],
+    deps = [":capture_session", "@nlohmann_json//:json"],
+    visibility = ["//tests:__pkg__"],
+)
+
+cc_binary(
+    name = "gs_capture",
+    srcs = ["apps/gs_capture.cpp"],
+    deps = [":scan", "//cameras/g305:driver"],
+    linkopts = ["-Wl,-rpath,$$ORIGIN/../lib"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "gs_orbit",
+    srcs = ["apps/gs_orbit.cpp"],
+    deps = [":scan", "//cameras/g305:driver", "@nlohmann_json//:json"],
+    linkopts = ["-Wl,-rpath,$$ORIGIN/../lib"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "gs_telemetry",
+    srcs = ["apps/gs_telemetry.cpp"],
+    deps = [":capture_session", "//cameras/g305:driver", "@nlohmann_json//:json"],
     linkopts = ["-Wl,-rpath,$$ORIGIN/../lib"],
     visibility = ["//visibility:public"],
 )
