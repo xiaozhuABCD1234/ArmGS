@@ -53,7 +53,7 @@ pkg_tar(
         "@platforms//cpu:x86_64": "armgs-" + module_version() + "-linux-x86_64.tar.gz",
     }),
     extension = "tar.gz",
-    deps = _CAMERA + [":plan_bin", ":piper_bin", ":licenses"],
+    deps = _CAMERA + [":plan_bin", ":piper_bin", ":licenses", "//web:dist", "//web:bridge"],
 )
 
 pkg_tar(

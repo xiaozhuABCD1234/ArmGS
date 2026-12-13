@@ -4,4 +4,9 @@
 /captures/
 /datasets/
 /.vscode/
+/work/
 /bazel-*
+
+/web/node_modules/
+/web/dist/
+/web/*.mcap
