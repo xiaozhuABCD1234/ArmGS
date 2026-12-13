@@ -2,6 +2,7 @@
 #include "support.hpp"
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <numbers>
 #include <sstream>
 
@@ -91,9 +92,10 @@ int run(const fs::path &dir, Mount mount) {
     try {
         CalibrationOptions options;
         options.mount = mount;
+        hand_eye::Source source;
         std::ostringstream out;
-        hand_eye::write_calibration(out, hand_eye::calibrate(hand_eye::dataset(dir), options),
-                                    {dir.string(), {}});
+        hand_eye::write_calibration(
+            out, hand_eye::calibrate(hand_eye::dataset(dir, &source), options), source);
         return 0;
     } catch (const std::exception &) {
         return 1;
@@ -183,7 +185,14 @@ int main() {
     REQUIRE(contains(fixed_text, "\"parent_frame\": \"base\""));
     REQUIRE(read(fixed_text).calibration.mount == Mount::fixed);
 
-    // The writer refuses results the reader would reject.
+    // The loader reports the layout it actually read: a flat directory has no
+    // batches.
+    hand_eye::Source flat_source;
+    REQUIRE(hand_eye::dataset(frames, &flat_source).size() == 3);
+    REQUIRE(flat_source.root == frames.string());
+    REQUIRE(flat_source.sessions.empty());
+
+    // The writer applies the same semantic checks as the reader.
     auto two_views = fixed_result;
     two_views.views = 2;
     require_throws(
@@ -192,6 +201,30 @@ int main() {
             hand_eye::write_calibration(out, two_views, {"captures/calib", {}});
         },
         "a two-view calibration");
+    auto zero_iterations = fixed_result;
+    zero_iterations.iterations = 0;
+    require_throws(
+        [&] {
+            std::ostringstream out;
+            hand_eye::write_calibration(out, zero_iterations, {"captures/calib", {}});
+        },
+        "a calibration without iterations");
+    auto nonfinite = fixed_result;
+    nonfinite.camera_to_parent.translation().x() = std::numeric_limits<double>::quiet_NaN();
+    require_throws(
+        [&] {
+            std::ostringstream out;
+            hand_eye::write_calibration(out, nonfinite, {"captures/calib", {}});
+        },
+        "a non-finite transform");
+    auto non_rigid = fixed_result;
+    non_rigid.camera_to_parent.linear()(0, 0) = 2.0;
+    require_throws(
+        [&] {
+            std::ostringstream out;
+            hand_eye::write_calibration(out, non_rigid, {"captures/calib", {}});
+        },
+        "a non-orthonormal transform");
     require_throws(
         [&] {
             std::ostringstream out;
@@ -204,14 +237,36 @@ int main() {
             hand_eye::write_calibration(out, fixed_result, {"captures/calib", {"batch"}});
         },
         "a source name that is not a batch");
+    require_throws(
+        [&] {
+            std::ostringstream out;
+            hand_eye::write_calibration(
+                out, fixed_result, {"captures/calib", {"session_001", "session_001"}});
+        },
+        "a duplicated source session");
 
     // Session directories are recorded in capture order.
     auto batched = scratch / "batched";
     REQUIRE(fs::create_directories(batched / "session_002"));
     REQUIRE(fs::create_directories(batched / "session_001"));
     const std::vector<std::string> ordered{"session_001", "session_002"};
-    REQUIRE(hand_eye::session_names(batched) == ordered);
-    REQUIRE(hand_eye::session_names(frames).empty());
+    fs::copy(frames / "001", batched / "session_001" / "001", fs::copy_options::recursive);
+    fs::copy(frames / "002", batched / "session_002" / "002", fs::copy_options::recursive);
+    REQUIRE(fs::is_regular_file(batched / "session_001" / "001" / "pose.csv"));
+    hand_eye::Source batch_source;
+    REQUIRE(hand_eye::dataset(batched, &batch_source).size() == 2);
+    REQUIRE(batch_source.root == batched.string());
+    REQUIRE(batch_source.sessions == ordered);
+
+    // A legacy layout wins over session directories, and provenance reports
+    // only what was read.
+    auto mixed = scratch / "mixed";
+    REQUIRE(fs::create_directories(mixed / "session_001"));
+    write_pcd_views(mixed);
+    hand_eye::Source mixed_source;
+    REQUIRE(hand_eye::dataset(mixed, &mixed_source).size() == 3);
+    REQUIRE(mixed_source.root == mixed.string());
+    REQUIRE(mixed_source.sessions.empty());
 
     // A hand-written document is accepted as long as it states the same meaning.
     const auto base = read(valid_document);
@@ -243,10 +298,20 @@ int main() {
     require_rejected(replaced(valid, "\"row_major\": true", "\"row_major\": false"), "row major");
     require_rejected(replaced(valid, "2026-12-12T15:40:48Z", "2026-12-12 15:40:48"),
                      "UTC timestamp");
+    require_rejected(replaced(valid, "2026-12-12T15:40:48Z", "2026-02-30T15:40:48Z"),
+                     "UTC timestamp");
+    require_rejected(replaced(valid, "2026-12-12T15:40:48Z", "2026-12-12T24:00:00Z"),
+                     "UTC timestamp");
+    require_rejected(replaced(valid, "2026-12-12T15:40:48Z", "20xx-12-12T15:40:48Z"),
+                     "UTC timestamp");
+    REQUIRE(read(replaced(valid, "2026-12-12T15:40:48Z", "2024-02-29T15:40:48Z")).created_utc ==
+            "2024-02-29T15:40:48Z");
     require_rejected(replaced(valid, "\"matrix\": [", "\"matrix_old\": ["),
                      "missing field: matrix");
     require_rejected(replaced(valid, "[1.0, 0.0, 0.0, 0.05]", "[1.0, 0.0, 0.05]"),
                      "four values");
+    require_rejected(replaced(valid, "[1.0, 0.0, 0.0, 0.05]", "[null, 0.0, 0.0, 0.05]"),
+                     "finite numbers");
     require_rejected(replaced(valid, "[1.0, 0.0, 0.0, 0.05]", "[2.0, 0.0, 0.0, 0.05]"),
                      "not orthonormal");
     require_rejected(replaced(valid, "[0.0, 0.0, 0.0, 1.0]", "[0.0, 0.0, 0.1, 1.0]"),
@@ -255,6 +320,8 @@ int main() {
                      "at least three views");
     require_rejected(replaced(valid, "\"matches\": 1234", "\"matches\": 0"),
                      "at least one match");
+    require_rejected(replaced(valid, "\"iterations\": 12", "\"iterations\": 0"),
+                     "at least one iteration");
     require_rejected(replaced(valid, "\"rmse_m\": 0.0012", "\"rmse_m\": -0.0012"),
                      "non-negative");
     require_rejected(replaced(valid, "\"condition\": 42.5", "\"condition\": 0.5"),
@@ -263,6 +330,7 @@ int main() {
     require_rejected(replaced(valid, "\"rmse_m\": 0.0012", "\"rmse_m\": null"),
                      "expected a number");
     require_rejected(replaced(valid, "\"session_002\"", "\"batch_002\""), "invalid session name");
+    require_rejected(replaced(valid, "\"session_002\"", "\"session_001\""), "duplicate session");
     require_rejected(replaced(valid, "\"units\": \"m\",\n", ""), "missing field: units");
     require_rejected(valid + "\n{}", "invalid calibration JSON");
     require_rejected("{}", "missing field: schema");
