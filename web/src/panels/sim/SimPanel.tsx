@@ -384,7 +384,13 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
         setFeedback({ kind: "error", text: result.error || result.message || `${fallback}失败` });
         return;
       }
-      setFeedback({ kind: "ok", text: result.message || fallback });
+      if (cmd === "home" || cmd === "reset") {
+        // 回零/复位的进行中与完成状态由 state.stage/message 展示；不保留
+        // “回零中”这类瞬时提示，避免完成后仍显示为正在回零。
+        setFeedback(undefined);
+      } else {
+        setFeedback({ kind: "ok", text: result.message || fallback });
+      }
       await refresh();
     } catch (error) {
       setFeedback({ kind: "error", text: errorMessage(error) });
