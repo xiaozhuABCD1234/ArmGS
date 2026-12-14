@@ -125,10 +125,12 @@ struct Simulator::Impl {
     Plan plan;
     uint64_t plan_version = 0;
     Joints home_q = Joints::Zero();
+    Joints retract_q = Joints::Zero();
     Joints q_des = Joints::Zero();
     Joints q_cmd_from = Joints::Zero(), q_cmd_to = Joints::Zero();
     double seg_start = 0, seg_dur = 0;
     bool seg_active = false;
+    bool homing_via_retract = false;
     double settle_start = 0;
     double paused_at = 0;
     double sim_started = 0, last_tick = 0, last_live_render = 0;
@@ -219,12 +221,16 @@ struct Simulator::Impl {
             if (joint_ids[i] < 0 || act_ids[i] < 0)
                 throw std::runtime_error("MuJoCo 模型缺少关节或执行器: " + jname);
         }
-        const int key = mj_name2id(model, mjOBJ_KEY, "home");
-        if (key >= 0) {
-            for (int i = 0; i < 6; ++i) home_q[i] = model->key_qpos[key * model->nq + i];
-        } else {
-            home_q << 0.2, 1.1, -1.0, 0.3, 0.55, -0.2;
-        }
+        auto load_key = [&](const char *name, Joints &out) {
+            const int key = mj_name2id(model, mjOBJ_KEY, name);
+            if (key < 0) return false;
+            for (int i = 0; i < 6; ++i) out[i] = model->key_qpos[key * model->nq + i];
+            return true;
+        };
+        // 观察位与 scene.json 的 seed_rad 一致；收拢位用于末视角直接回观察位会碰撞时
+        // 的两段回零。缺少 keyframe 时回退到同值，保证旧模型仍可运行。
+        if (!load_key("home", home_q)) home_q << 0.9518, 1.1104, -0.5279, -0.7906, 1.1288, 1.8209;
+        if (!load_key("retract", retract_q)) retract_q << 0.2, 1.1, -1.0, 0.3, 0.55, -0.2;
 
         // The wrist camera FOV defines the ideal pinhole intrinsics exported with
         // the dataset. cx/cy are the principal point at the image centre.
@@ -628,8 +634,16 @@ struct Simulator::Impl {
                 q_des = q_cmd_to;
                 seg_active = false;
                 phase = Phase::None;
-                mode = Mode::Idle;
-                stage = manual_done_stage;
+                if (mode == Mode::Homing && homing_via_retract) {
+                    // 先到收拢位，再进入观察位；两段都属于一次回零。
+                    homing_via_retract = false;
+                    start_segment(now, home_q, Phase::Manual, "回零中：观察位");
+                    message = "回零中：进入观察位";
+                } else {
+                    mode = Mode::Idle;
+                    stage = manual_done_stage;
+                    message = manual_done_stage;
+                }
             }
         }
 
@@ -994,20 +1008,32 @@ std::string Simulator::home() {
         return "请先停止采集再回零";
     if (impl_->mode == Impl::Mode::Homing) return "机械臂正在运动，请稍候";
     const Joints from = impl_->actual_joints();
-    const std::string bad = impl_->validate_joint_path(from, impl_->home_q);
-    if (!bad.empty()) {
-        impl_->error = "回零路径碰撞：" + bad;
-        impl_->stage = "无法回零";
-        impl_->message = impl_->error;
-        return impl_->error;
-    }
     impl_->mode = Impl::Mode::Homing;
-    impl_->manual_done_stage = "已回零";
+    impl_->manual_done_stage = "已回零（观察位）";
     impl_->q_des = from;
-    impl_->start_segment(steady_now(), impl_->home_q, Impl::Phase::Manual, "回零中");
-    impl_->message = "回零中";
     impl_->error.clear();
-    return {};
+    const std::string direct = impl_->validate_joint_path(from, impl_->home_q);
+    if (direct.empty()) {
+        impl_->homing_via_retract = false;
+        impl_->start_segment(steady_now(), impl_->home_q, Impl::Phase::Manual, "回零中：观察位");
+        impl_->message = "回零中";
+        return {};
+    }
+    // 末视角通常不能直接跨到观察位（路径会穿过目标物体）；先收拢再进观察位。
+    const std::string to_retract = impl_->validate_joint_path(from, impl_->retract_q);
+    const std::string retract_to_home = impl_->validate_joint_path(impl_->retract_q, impl_->home_q);
+    if (to_retract.empty() && retract_to_home.empty()) {
+        impl_->homing_via_retract = true;
+        impl_->start_segment(steady_now(), impl_->retract_q, Impl::Phase::Manual, "回零中：先收拢");
+        impl_->message = "回零中（先收拢再回观察位）";
+        return {};
+    }
+    impl_->mode = Impl::Mode::Idle;
+    impl_->stage = "无法回零";
+    impl_->error = "回零路径碰撞：直连 " + direct + "；经收拢位 " +
+                   (!to_retract.empty() ? to_retract : retract_to_home);
+    impl_->message = impl_->error;
+    return impl_->error;
 }
 
 std::string Simulator::jog(const Joints &joints) {
@@ -1022,6 +1048,7 @@ std::string Simulator::jog(const Joints &joints) {
     const std::string bad = impl_->validate_joint_path(from, joints);
     if (!bad.empty()) return "手动摆位路径碰撞：" + bad;
     impl_->mode = Impl::Mode::Homing;
+    impl_->homing_via_retract = false;
     impl_->manual_done_stage = "手动摆位完成";
     impl_->q_des = from;
     impl_->start_segment(steady_now(), joints, Impl::Phase::Manual, "手动摆位中");
@@ -1035,6 +1062,7 @@ void Simulator::reset() {
     impl_->mode = Impl::Mode::Idle;
     impl_->phase = Impl::Phase::None;
     impl_->seg_active = false;
+    impl_->homing_via_retract = false;
     impl_->done_flag_ = false;
     impl_->plan = Plan{};
     impl_->params = OrbitParams{};

@@ -53,7 +53,7 @@ int main() {
     const Plan plan = plan_orbit(defaults, calib.calibration.camera_to_parent, scene);
     check(plan.valid, std::string("默认轨迹可达: ") + plan.error);
     check(plan.views.size() == 24, "默认计划 24 个视角");
-    check(plan.waypoints.size() == 76, "默认计划 76 个航点");
+    check(plan.waypoints.size() == 74, "默认计划 74 个航点");
     check(plan.camera_points.size() == plan.waypoints.size(), "轨迹点与航点数量一致");
     int capture_count = 0;
     for (const auto &wp : plan.waypoints) capture_count += wp.capture ? 1 : 0;
@@ -75,6 +75,15 @@ int main() {
     }
     check(max_radius < 1e-4, "相机到目标距离等于规划半径");
     check(max_aim < 1e-3, "相机光轴指向目标中心");
+
+    // 点选「顶面 + 桌面」得到的真实中心约 z=0.074；默认 50/60/70 必须仍可规划，
+    // 否则上位机「用于轨迹测试」的自动规划会在第二层触发 IK 分支跳变。
+    OrbitParams picked = defaults;
+    picked.center = Eigen::Vector3d(0.3178, -0.0005, 0.0741);
+    const Plan picked_plan = plan_orbit(picked, calib.calibration.camera_to_parent, scene);
+    check(picked_plan.valid, std::string("点选目标中心可达: ") + picked_plan.error);
+    check(picked_plan.views.size() == 24, "点选目标计划 24 个视角");
+    check(picked_plan.waypoints.size() == 74, "点选目标计划 74 个航点");
 
     // Deterministic and independent of repeated calls.
     const Plan again = plan_orbit(defaults, calib.calibration.camera_to_parent, scene);
@@ -100,18 +109,23 @@ int main() {
     const Plan unreachable = plan_orbit(wide, calib.calibration.camera_to_parent, scene);
     check(!unreachable.valid && !unreachable.error.empty(), "不可达大范围轨迹被拒绝并给出原因");
 
-    // The default home pose is collision-free with the object sphere.
+    // 观察位（home）与两段回零的收拢位（retract）都必须无碰撞。
     const SceneConfig with_object = [&] {
         SceneConfig s = scene;
         s.obstacles.insert(s.obstacles.begin(), Eigen::Vector4d(defaults.center.x(), defaults.center.y(),
                                                                 defaults.center.z(), scene.object_radius));
         return s;
     }();
-    try {
-        check_collision((Joints() << 0.2, 1.1, -1.0, 0.3, 0.55, -0.2).finished(),
-                        calib.calibration.camera_to_parent, with_object);
-    } catch (const std::exception &e) {
-        check(false, std::string("home 位姿碰撞检查: ") + e.what());
+    const std::vector<std::pair<std::string, Joints>> safe_poses = {
+        {"home (观察位)", (Joints() << 0.9518, 1.1104, -0.5279, -0.7906, 1.1288, 1.8209).finished()},
+        {"retract (收拢位)", (Joints() << 0.2, 1.1, -1.0, 0.3, 0.55, -0.2).finished()},
+    };
+    for (const auto &[name, pose] : safe_poses) {
+        try {
+            check_collision(pose, calib.calibration.camera_to_parent, with_object);
+        } catch (const std::exception &e) {
+            check(false, name + " 位姿碰撞检查: " + e.what());
+        }
     }
 
     if (failures) {

@@ -28,7 +28,7 @@ test("默认规划参数与真实默认值一致", () => {
     count: 8,
     start_deg: 158,
     sweep_deg: 44,
-    elevations_deg: [45, 57, 69],
+    elevations_deg: [50, 60, 70],
     roll_deg: 0,
   });
   assert.equal(DEFAULT_PLAN_PARAMS.center_m[2], 0.1);
@@ -475,7 +475,7 @@ test("planParamsToForm / parsePlanForm：默认参数往返一致", () => {
     start: "158",
     sweep: "44",
     roll: "0",
-    elevations: ["45", "57", "69"],
+    elevations: ["50", "60", "70"],
   });
   assert.equal(formsEqual(form, planParamsToForm(DEFAULT_PLAN_PARAMS)), true);
   assert.equal(formsEqual(form, planParamsToForm({ ...DEFAULT_PLAN_PARAMS, count: 9 })), false);
@@ -489,7 +489,7 @@ test("planParamsToForm / parsePlanForm：默认参数往返一致", () => {
     centerX: " 0.32 ",
     radius: " 0.16 ",
     count: " 8.0 ",
-    elevations: [" 45 ", "57", "69"],
+    elevations: [" 50 ", "60", "70"],
   });
   assert.deepEqual(spaced.errors, []);
   assert.deepEqual(spaced.params, DEFAULT_PLAN_PARAMS);

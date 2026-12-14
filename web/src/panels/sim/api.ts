@@ -48,7 +48,9 @@ export const DEFAULT_PLAN_PARAMS: PlanParams = {
   count: 8,
   start_deg: 158.0,
   sweep_deg: 44.0,
-  elevations_deg: [45.0, 57.0, 69.0],
+  // 50/60/70 而不是 45/57/69：点选「顶面+桌面」得到真实物体中心 z≈0.07 时，
+  // 后者会超出 J5 腕部限位；前者同时覆盖默认中心与点选中心（见 planner_test）。
+  elevations_deg: [50.0, 60.0, 70.0],
   roll_deg: 0.0,
 };
 

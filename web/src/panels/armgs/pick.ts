@@ -39,9 +39,12 @@ export class Frames {
     if (!color || !depth || !intrinsics || !pick) return;
     this.pending.delete(key);
     const { width, height, K } = intrinsics;
+    // 真机桥接发 PNG，MuJoCo 仿真发 JPEG；两者都是合法的 CompressedImage，
+    // 点选只关心像素与深度对齐，不关心压缩格式。
+    const mime = color.format === "png" ? "image/png" : color.format === "jpeg" ? "image/jpeg" : "";
     const raw = bytes(depth.data);
     if (
-      color.format !== "png" ||
+      mime === "" ||
       depth.encoding !== "16UC1" ||
       depth.width !== width ||
       depth.height !== height ||
@@ -61,13 +64,14 @@ export class Frames {
       )
     )
       throw Error("图像或标定参数不匹配");
-    // Keep only the compressed PNG and the decoded depth plane, never base64 URLs.
+    // Keep only the compressed image and the decoded depth plane, never base64 URLs.
+    // Field name is kept for compatibility; the blob MIME type follows color.format.
     const png = bytes(color.data);
     return {
       intrinsics,
       pick,
       raw: new DataView(raw.buffer, raw.byteOffset, raw.byteLength),
-      png: new Blob([png.buffer as ArrayBuffer], { type: "image/png" }),
+      png: new Blob([png.buffer as ArrayBuffer], { type: mime }),
     };
   }
 }
@@ -119,6 +123,9 @@ export function target(f: Frame, pixels: Pixel[]) {
     center_m: center,
     pixels,
     mode: pixels.length === 2 ? "top_table" : "surface",
+    // 桥接与仿真发布的 wrist 都是行主序（与 handeye.json 的 matrix 相同），
+    // target.json 也按行主序保存并与标定文件逐元素比对；不要在这里转置。
+    // base_camera 则是列主序（供 gl-matrix 的 transformMat4 使用）。
     wrist_matrix: [0, 4, 8, 12].map((i) =>
       Array.from(f.pick.wrist.slice(i, i + 4)),
     ),

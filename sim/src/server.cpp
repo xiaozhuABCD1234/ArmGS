@@ -51,6 +51,8 @@ constexpr int kChannelIntrinsics = 4;
 constexpr int kChannelPoints = 5;
 constexpr int kChannelPlan = 6;
 constexpr int kChannelTf = 7;
+constexpr int kChannelDepth = 8;
+constexpr int kChannelPick = 9;
 
 struct ChannelDef {
     int id;
@@ -59,11 +61,13 @@ struct ChannelDef {
     const char *schema_key;
 };
 
-const std::array<ChannelDef, 7> kChannels = {{
+const std::array<ChannelDef, 9> kChannels = {{
     {kChannelRobot, "/robot_description", "std_msgs/String", "String"},
     {kChannelJoints, "/joint_states", "sensor_msgs/JointState", "JointState"},
     {kChannelColor, "/armgs/color", "foxglove.CompressedImage", "CompressedImage"},
+    {kChannelDepth, "/armgs/depth", "foxglove.RawImage", "RawImage"},
     {kChannelIntrinsics, "/armgs/intrinsics", "foxglove.CameraCalibration", "CameraCalibration"},
+    {kChannelPick, "/armgs/pick", "armgs.PickMetadata", "PickMetadata"},
     {kChannelPoints, "/armgs/points", "foxglove.PointCloud", "PointCloud"},
     {kChannelPlan, "/armgs/plan", "foxglove.PointCloud", "PointCloud"},
     {kChannelTf, "/armgs/tf", "foxglove.FrameTransform", "FrameTransform"},
@@ -81,6 +85,60 @@ json timestamp_json() {
                         std::chrono::system_clock::now().time_since_epoch())
                         .count();
     return {{"sec", ms / 1000}, {"nsec", (ms % 1000) * 1000000}};
+}
+
+std::vector<double> column_major(const Eigen::Matrix4d &matrix) {
+    std::vector<double> out;
+    out.reserve(16);
+    for (int column = 0; column < 4; ++column)
+        for (int row = 0; row < 4; ++row) out.push_back(matrix(row, column));
+    return out;
+}
+
+// /armgs/depth 使用与真机桥接相同的 16UC1 小端约定；仿真深度以米存储，
+// 这里量化到毫米。0 表示无效深度，与 G305 和点选面板的约定一致。
+std::string depth_payload_json(const LiveFrame &live, const json &timestamp, int width, int height) {
+    const std::size_t pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    std::vector<unsigned char> raw(pixels * 2, 0);
+    for (std::size_t i = 0; i < pixels && i < live.depth_m.size(); ++i) {
+        const float z = live.depth_m[i];
+        unsigned int mm = 0;
+        if (z > 0.0f && std::isfinite(z)) {
+            mm = static_cast<unsigned int>(std::min(65535.0, std::round(static_cast<double>(z) * 1000.0)));
+        }
+        raw[i * 2] = static_cast<unsigned char>(mm & 0xff);
+        raw[i * 2 + 1] = static_cast<unsigned char>((mm >> 8) & 0xff);
+    }
+    return json{{"timestamp", timestamp},
+                {"frame_id", "camera"},
+                {"width", width},
+                {"height", height},
+                {"encoding", "16UC1"},
+                {"step", width * 2},
+                {"data", base64_encode(raw.data(), raw.size())}}
+        .dump();
+}
+
+// 点选元数据与真机桥接保持同一 schema：wrist 为行主序（与 handeye.json
+// 的 matrix 相同，target.json 会原样保存并回传 gs_orbit 比对），base_camera
+// 为列主序（供点选面板的 gl-matrix transformMat4 使用）；mm_per_unit 把
+// 深度原始值换算为毫米。文字坐标由点选面板按针孔模型计算。
+std::string pick_payload_json(const LiveFrame &live, const json &state, const json &timestamp,
+                              long long epoch_us) {
+    std::vector<double> wrist;
+    wrist.reserve(16);
+    const auto &rows = state.at("calibration").at("matrix");
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column) wrist.push_back(rows.at(row).at(column).get<double>());
+    const std::vector<double> base_camera = column_major(live.camera_optical);
+    return json{{"timestamp", timestamp},
+                {"mm_per_unit", 1.0},
+                {"wrist", wrist},
+                {"base_camera", base_camera},
+                {"color_us", epoch_us},
+                {"depth_us", epoch_us},
+                {"host_us", epoch_us}}
+        .dump();
 }
 
 std::string mime_type(const fs::path &path) {
@@ -166,7 +224,7 @@ class WsSession : public std::enable_shared_from_this<WsSession> {
     std::deque<Outgoing> queue_;
     bool writing_ = false;
     bool closed_ = false;
-    std::array<int, 8> sub_ids_{};
+    std::array<int, 10> sub_ids_{};
     std::unordered_map<int, int> sub_to_channel_;
 };
 
@@ -285,7 +343,7 @@ void WsSession::handle_text(const std::string &text) {
             const int id = item.value("id", -1);
             const int channel = item.value("channelId", -1);
             if (id < 0) continue;
-            if (channel < 1 || channel > 7) {
+            if (channel < 1 || channel > 9) {
                 send_status(1, "Channel " + std::to_string(channel) + " is not available");
                 continue;
             }
@@ -472,7 +530,9 @@ std::vector<std::shared_ptr<WsSession>> Server::active_sessions() {
 }
 
 void Server::schedule_broadcast() {
-    timer_.expires_after(std::chrono::milliseconds(100));
+    // 20 Hz 让 URDF 关节角在 3D 面板中接近连续运动；相机、点云与轨迹仍按各自
+    // 的节流条件发布，不会因为提高节拍而重复发送大消息。
+    timer_.expires_after(std::chrono::milliseconds(50));
     timer_.async_wait([this](beast::error_code ec) {
         if (ec) return;
         broadcast();
@@ -600,8 +660,12 @@ void Server::broadcast() {
     const auto ts = timestamp_json();
     const auto now = std::chrono::steady_clock::now();
 
-    std::string color_payload, tf_payload, joints_payload, points_payload, plan_payload;
-    bool have_color = false, have_plan = false, have_points = false;
+    std::string color_payload, depth_payload, pick_payload, intrinsics_payload, tf_payload;
+    std::string joints_payload, points_payload, plan_payload;
+    bool have_image = false, have_plan = false, have_points = false;
+    const long long epoch_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch())
+                                   .count();
 
     if (live && live->seq != last_live_seq_) {
         color_payload = json{{"timestamp", ts},
@@ -609,6 +673,14 @@ void Server::broadcast() {
                              {"format", "jpeg"},
                              {"data", base64_encode(live->jpeg.data(), live->jpeg.size())}}
                             .dump();
+        const int width = state["camera"]["width"].get<int>();
+        const int height = state["camera"]["height"].get<int>();
+        depth_payload = depth_payload_json(*live, ts, width, height);
+        pick_payload = pick_payload_json(*live, state, ts, epoch_us);
+        json intrinsics = sim_.intrinsics_json();
+        intrinsics["timestamp"] = ts;
+        intrinsics["frame_id"] = "camera";
+        intrinsics_payload = intrinsics.dump();
         const Eigen::Matrix3d rotation = live->camera_optical.block<3, 3>(0, 0);
         const Eigen::Vector3d translation = live->camera_optical.block<3, 1>(0, 3);
         Eigen::Quaterniond q(rotation);
@@ -620,7 +692,7 @@ void Server::broadcast() {
                           {"rotation", {{"x", q.x()}, {"y", q.y()}, {"z", q.z()}, {"w", q.w()}}}}
                          .dump();
         last_live_seq_ = live->seq;
-        have_color = true;
+        have_image = true;
     }
 
     const auto &joints = state["robot"]["joints_rad"];
@@ -654,8 +726,13 @@ void Server::broadcast() {
     }
 
     for (const auto &session : sessions) {
-        if (have_color && session->subscribed(kChannelColor)) session->send_message(kChannelColor, color_payload);
-        if (have_color && session->subscribed(kChannelTf)) session->send_message(kChannelTf, tf_payload);
+        if (have_image) {
+            if (session->subscribed(kChannelColor)) session->send_message(kChannelColor, color_payload);
+            if (session->subscribed(kChannelDepth)) session->send_message(kChannelDepth, depth_payload);
+            if (session->subscribed(kChannelPick)) session->send_message(kChannelPick, pick_payload);
+            if (session->subscribed(kChannelIntrinsics)) session->send_message(kChannelIntrinsics, intrinsics_payload);
+            if (session->subscribed(kChannelTf)) session->send_message(kChannelTf, tf_payload);
+        }
         if (session->subscribed(kChannelJoints)) session->send_message(kChannelJoints, joints_payload);
         if (have_plan && session->subscribed(kChannelPlan)) session->send_message(kChannelPlan, plan_payload);
         if (have_points && session->subscribed(kChannelPoints)) session->send_message(kChannelPoints, points_payload);

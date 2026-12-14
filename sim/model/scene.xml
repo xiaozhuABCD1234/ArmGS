@@ -105,6 +105,10 @@
     <motor name="act_joint6" joint="joint6" ctrllimited="true" ctrlrange="-20 20"/>
   </actuator>
   <keyframe>
-    <key name="home" qpos="0.2 1.1 -1.0 0.3 0.55 -0.2"/>
+    <!-- 观察位：与 sim/config/scene.json 的 seed_rad 一致，相机能完整看到桌面目标。
+         回零/RESET 后停在这里，方便直接切到「扫描目标」点选。 -->
+    <key name="home" qpos="0.9518 1.1104 -0.5279 -0.7906 1.1288 1.8209"/>
+    <!-- 收拢安全位：末视角不能直接回到观察位时，回零先经过这里再进观察位。 -->
+    <key name="retract" qpos="0.2 1.1 -1.0 0.3 0.55 -0.2"/>
   </keyframe>
 </mujoco>

@@ -15,7 +15,10 @@ using Joints = Eigen::Matrix<double, 6, 1>;
 struct OrbitParams {
     Eigen::Vector3d center{0.32, 0.0, 0.10};
     double radius = 0.16;
-    std::vector<double> elevations{45.0, 57.0, 69.0};
+    // 腕部 J5 限位（±1.22 rad）对低目标中心很敏感：点选「顶面 + 桌面」得到的
+    // 真实中心 z≈0.07 时，45/57/69 会在第二层触发 IK 分支跳变；50/60/70
+    // 既覆盖默认中心，也能覆盖这类点选中心。改动后请运行 //sim:planner_test。
+    std::vector<double> elevations{50.0, 60.0, 70.0};
     unsigned count = 8;
     double start = 158.0;
     double sweep = 44.0;
