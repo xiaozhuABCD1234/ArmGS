@@ -8,6 +8,7 @@ ArmGS 自己的 Web 上位机。界面与数据管线直接复用 [Lichtblick](h
 | --- | --- |
 | `src/app/` | 应用外壳：Provider 栈、连接条、分栏布局、面板宿主 |
 | `src/panels/armgs/` | 扫描目标点选面板（`Panel.tsx` 为纯面板，`index.tsx` 为 Lichtblick 适配层） |
+| `src/panels/sim/` | MuJoCo 仿真控制面板（规划参数、开始/暂停/继续/停止/回零/点动、实时相机、已拍视角与残差） |
 | `src/panels/threeD.tsx` | 托管 Lichtblick 的 3D 与图像面板 |
 | `src/shims/` | 浏览器缺失的 Node 全局量替身（`Buffer`、`process`、`React`） |
 | `bridge.mjs` | Foxglove WebSocket 遥测桥接，录制 MCAP |
@@ -55,9 +56,10 @@ npm start -- --calibration ../captures/calib/handeye.json --can can0 [--host 0.0
 
 ## 面板
 
-- **3D**：Lichtblick 原生 3D 渲染，用于查看点云、TF、网格与规划轨迹。默认显示桥接从对齐深度反投影出的基座系点云；相机彩色图平面默认关闭，可在面板设置中重新打开，此时 `planarProjectionFactor` 已设为 1，避免 Lichtblick 默认球面投影把画面显示成曲面。3D 默认取景对准基座前方约 0.35 米处，使用深色背景，并关闭 TF 标签、缩小坐标轴。
+- **3D**：Lichtblick 原生 3D 渲染，用于查看点云、TF、网格与规划轨迹。默认显示桥接从对齐深度反投影出的基座系点云；相机彩色图平面默认关闭，可在面板设置中重新打开，此时 `planarProjectionFactor` 已设为 1，避免 Lichtblick 默认球面投影把画面显示成曲面。3D 默认取景对准基座前方约 0.22 米、高约 0.20 米处（相机距离 1.45），使用深色背景与 headlight 光照，并关闭 TF 标签、缩小坐标轴。仿真服务还会默认显示 URDF、规划轨迹与 `/robot_description`。
 - **图像**：同一渲染内核的图像模式。
 - **扫描目标**：ArmGS 点选面板。首个有效点击冻结当前帧；顶面模式依次点击物体顶面中心与旁边桌面，表面模式点一次；核对基座坐标后下载 `target.json`。右键、Esc 或拖动回放时间轴都会清空选择。
+- **仿真**：对接 `sim/` 的 MuJoCo 仿真服务。通过 `GET /api/state` 轮询状态、`POST /api/command` 发送规划/开始/暂停/继续/停止/回零/复位/点动，直接拉取 `/api/camera.jpg` 与 `/api/views/<n>.jpg` 显示实时相机和已拍缩略图，并展示规划可达性、残差与数据集路径。它**不走桥接**，需要 `armgs_sim --serve` 同时提供 `web/dist`、REST 与 Foxglove WS；若页面由 `npm run dev`（8090）提供，面板按 `?api=`、`?connect=` 或 `http://<hostname>:8765` 推导后端地址。真机桥接模式下该面板会显示未连接，请切到「扫描目标」。
 
 ## 部署到设备
 
@@ -94,17 +96,21 @@ node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
 
 ## 话题
 
-| 话题 | Schema |
-| --- | --- |
-| /armgs/color | foxglove.CompressedImage |
-| /armgs/depth | foxglove.RawImage，16UC1 |
-| /armgs/intrinsics | foxglove.CameraCalibration |
-| /armgs/tf | foxglove.FrameTransform，base 到 camera |
-| /armgs/points | foxglove.PointCloud，基座系 XYZ + RGBA。按 2 像素抽稀、每 2 帧发布一次，深度限制 0.05–3 米 |
-| /armgs/pick | armgs.PickMetadata，深度比例、原始时间、标定矩阵和光学坐标到基座的矩阵 |
-| /robot_description | std_msgs/String，可选 |
+| 话题 | Schema | 来源 |
+| --- | --- | --- |
+| /armgs/color | foxglove.CompressedImage | 桥接 / 仿真 |
+| /armgs/depth | foxglove.RawImage，16UC1 | 桥接 |
+| /armgs/intrinsics | foxglove.CameraCalibration | 桥接 / 仿真 |
+| /armgs/tf | foxglove.FrameTransform，base 到 camera | 桥接 / 仿真 |
+| /armgs/points | foxglove.PointCloud，基座系 XYZ + RGBA。桥接按 2 像素抽稀、每 2 帧发布一次，深度限制 0.05–3 米；仿真发布当前视角点云 | 桥接 / 仿真 |
+| /armgs/pick | armgs.PickMetadata，深度比例、原始时间、标定矩阵和光学坐标到基座的矩阵 | 桥接 |
+| /robot_description | std_msgs/String，可选；仿真按连接 Host 把网格 URL 改写为 `http://<host>/model/...` | 桥接 / 仿真 |
+| /joint_states | sensor_msgs/JointState，6 关节弧度 | 仿真 |
+| /armgs/plan | foxglove.PointCloud，规划轨迹采样点（拍摄点绿色、路径点琥珀色） | 仿真 |
 
 只有图像、深度、内参和点选元数据具有相同的桥接时间戳时才允许点选。按针孔模型近似，未校正畸变；中心像素无效或 5×5 邻域一致性不足时拒绝点选。
+
+仿真服务的 REST、WebSocket 与静态站点同占 8765 端口；真机桥接也默认使用 8765，因此同一端口不要同时启动两者。仿真接口字段见 [sim/docs/api.md](../sim/docs/api.md)。
 
 ## 连续预览内存回归
 

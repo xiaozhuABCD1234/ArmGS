@@ -1,10 +1,11 @@
 # ArmGS
 
-ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈、离线手眼标定和 3DGS 到位自动采集。支持 PiPER 环绕运动采集，尚未实现 3DGS 训练。
+ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈、离线手眼标定和 3DGS 到位自动采集。支持 PiPER 环绕运动采集，尚未实现 3DGS 训练。另提供无实机可跑的 MuJoCo 仿真与 Web 上位机演示（见[下文](#mujoco-仿真与自动采集演示)）。
 
 ## 目录结构
 
 - `web/` 是调试上位机，复用 Lichtblick 源码并包含遥测桥接程序；`third_party/lichtblick` 为其只读子模块。
+- `sim/` 是 C++20 MuJoCo 仿真后端、自动采集与数据集校验，并提供「仿真」上位机面板；见 [sim/README.md](sim/README.md) 与 [sim/docs/feasibility.md](sim/docs/feasibility.md)。
 - `apps/` 只放命令行程序入口，负责解析参数、调用库和输出结果。
 - `src/` 放视角规划、手眼标定、标定文件读写和采集会话的实现，对应头文件放在 `include/armgs/`。
 - `cameras/` 和 `robots/` 分别放相机和机械臂驱动。
@@ -33,6 +34,7 @@ bazel run //:armgs -- --preview
 | 标定采集 | //:calibrate_capture | [G305 与 PiPER 配对采集](#标定采集) |
 | 手眼标定 | //:hand_eye、//:calibrate | [离线点云标定](#离线手眼标定) |
 | 部署 | //deploy:armgs、//deploy:g305 | 完整包或仅相机 |
+| MuJoCo 仿真 | //sim:armgs_sim、//sim:validate_dataset | [MuJoCo 仿真与自动采集演示](#mujoco-仿真与自动采集演示) |
 
 ## Jetson 部署
 
@@ -292,6 +294,33 @@ bazel-bin/calibrate captures/calib wrist 0.05,0,0.03,0,0,0 > captures/calib/hand
 - `captures/` 不纳入版本库。需要留档或给重建流程使用时，把 `handeye.json` 复制到受版本管理的目录，或直接以文件路径作为参数传入。
 
 C++ 接口见 [hand_eye.hpp](include/armgs/hand_eye.hpp)，标定文件读写见 [calibration_io.hpp](include/armgs/calibration_io.hpp)。使用 `bazel test //tests:hand_eye_test //tests:calibrate_test` 进行离线回归测试。
+
+## MuJoCo 仿真与自动采集演示
+
+没有实机时，可以用 C++ MuJoCo 仿真跑通「规划 → 运动 → 停稳拍摄 → 导出 → 上位机」整条链路：官方 PiPER + AGX 夹爪模型、腕部相机、自动环绕采集、`transforms.json` 导出、数据集自检，以及复用 Lichtblick 的「仿真」面板。详细架构、命令与限制见 [sim/README.md](sim/README.md)，可行性、开源组件与许可证、覆盖限制见 [sim/docs/feasibility.md](sim/docs/feasibility.md)。
+
+```sh
+# 仿真依赖 web/dist；首次或改动前端后先构建
+npm --prefix web ci
+npm --prefix web run build
+
+# 本机默认 Bazel 输出根不可写，统一指定 --output_user_root；可写环境可省略
+bazel --output_user_root=/tmp/bazel-armgs build //sim:armgs_sim //sim:validate_dataset
+
+# 无界面自动采集（约 17 秒），产物在 datasets/sim_<UTC 时间戳>/
+./bazel-bin/sim/armgs_sim --auto --out datasets
+./bazel-bin/sim/validate_dataset datasets/sim_YYYYMMDD_HHMMSS
+
+# 单端口启动静态上位机 + REST + Foxglove WebSocket
+./bazel-bin/sim/armgs_sim --serve --port 8765 --web-dir web/dist
+# 浏览器打开 http://127.0.0.1:8765/
+```
+
+- 默认自动采集 **24 视角 / 76 航点**：方位 158°–202°、3 层仰角 45°/57°/69°；数据集自检通过（最大重投影偏离 3.31 px、跟踪残差 0.979 mm / 0.0033 rad；UI 点击流程另采集 `datasets/sim_20261214_151054`，含暂停/继续，亦通过，详见 feasibility 4.8）。
+- **覆盖限制**：受真实手眼安装与 J5 腕部限位（±1.22 rad）限制，当前只覆盖约 44° 方位弧，不覆盖全周/背面；首期按可达弧尽力采集。若要全周，需转台、改相机支架安装角或调整目标/臂位并重新标定。
+- 单端口同时托管 `web/dist`、`/api/*`、`/model/*` 与 Foxglove WS（`/robot_description`、`/joint_states`、`/armgs/color|intrinsics|points|plan|tf`）；接口见 [sim/docs/api.md](sim/docs/api.md)。
+- 仿真只验证软件链路与格式自洽，**不证明真机精度或 3DGS 画质**；3DGS 训练与 Nerfstudio 实际解析本次未运行。
+- 本机实测自动采集 `datasets/sim_20261214_151019`、UI 流程 `datasets/sim_20261214_151054`（`datasets/` 已忽略）；截图见 [sim/docs/images/](sim/docs/images/)。
 
 ## 参与开发
 
