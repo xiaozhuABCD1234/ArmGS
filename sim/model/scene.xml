@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ArmGS MuJoCo tabletop scene: AgileX PiPER + AGX gripper, wrist camera on mocap body. -->
+<mujoco model="armgs_piper_scene">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <statistic extent="1.0" center="0.32 0 0.25"/>
+  <visual>
+    <global offwidth="848" offheight="530" fovy="45"/>
+    <map znear="0.01" zfar="20"/>
+    <quality shadowsize="2048" offsamples="4"/>
+    <headlight ambient="0.32 0.34 0.38" diffuse="0.45 0.45 0.43" specular="0.25 0.25 0.25"/>
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.10 0.14 0.19" rgb2="0.012 0.018 0.026" width="512" height="3072"/>
+    <texture type="2d" name="wood_tex" file="object/wood_diff.png"/>
+    <texture type="2d" name="duck_tex" file="object/duck_diff.png"/>
+    <material name="wood" texture="wood_tex" texrepeat="2.2 2.2" specular="0.18" shininess="0.25"/>
+    <material name="duck" texture="duck_tex" texrepeat="1 1" specular="0.35" shininess="0.55"/>
+    <material name="mat" rgba="0.045 0.20 0.22 1" specular="0.25" shininess="0.35"/>
+    <material name="piper" rgba="0.74 0.78 0.84 1" specular="0.55" shininess="0.65"/>
+    <material name="gripper" rgba="0.16 0.18 0.21 1" specular="0.4" shininess="0.5"/>
+    <mesh name="base_link" file="agx_arm_urdf/piper/meshes/base_link.stl"/>
+    <mesh name="link1" file="agx_arm_urdf/piper/meshes/link1.stl"/>
+    <mesh name="link2" file="agx_arm_urdf/piper/meshes/link2.stl"/>
+    <mesh name="link3" file="agx_arm_urdf/piper/meshes/link3.stl"/>
+    <mesh name="link4" file="agx_arm_urdf/piper/meshes/link4.stl"/>
+    <mesh name="link5" file="agx_arm_urdf/piper/meshes/link5.stl"/>
+    <mesh name="link6" file="agx_arm_urdf/piper/meshes/link6.stl"/>
+    <mesh name="gripper_base" file="agx_arm_urdf/agx_gripper/meshes/gripper_base.stl"/>
+    <mesh name="gripper_link1" file="agx_arm_urdf/agx_gripper/meshes/gripper_link1.stl"/>
+    <mesh name="gripper_link2" file="agx_arm_urdf/agx_gripper/meshes/gripper_link2.stl"/>
+    <mesh name="duck" file="object/duck.obj" scale="0.5 0.5 0.5"/>
+  </asset>
+  <worldbody>
+    <light name="key" pos="0.9 -0.8 1.6" dir="-0.55 0.45 -1" directional="true" diffuse="0.95 0.88 0.76" specular="0.35 0.35 0.35"/>
+    <light name="fill" pos="0.8 0.9 1.2" dir="-0.7 -0.7 -0.7" directional="true" diffuse="0.38 0.46 0.58" specular="0.12 0.12 0.12"/>
+    <light name="rim" pos="1.0 0.0 0.9" dir="-1 0 -0.55" directional="true" diffuse="0.24 0.22 0.20" specular="0.25 0.25 0.25"/>
+    <!-- Table top sits at z = 0, matching the base frame used by the existing C++ planner. -->
+    <geom name="table" type="box" pos="0.35 0 -0.03" size="0.65 0.52 0.03" material="wood" contype="0" conaffinity="0"/>
+    <geom name="mat" type="cylinder" pos="0.32 0 0.003" size="0.205 0.003" material="mat" contype="0" conaffinity="0"/>
+    <body name="duck" pos="0.32 0 0.007">
+      <geom name="duck_geom" type="mesh" mesh="duck" material="duck" contype="0" conaffinity="0"/>
+      <site name="target_center" pos="0 0 0.094" size="0.008" rgba="1 0.82 0.3 0.9"/>
+    </body>
+    <!-- PiPER kinematic chain, joint origins from AgileX agx_arm_urdf (MIT). -->
+    <body name="base_link" pos="0 0 0">
+      <inertial pos="-0.00473641164191482 2.56829134630247e-05 0.041451518036016" mass="1.02" fullinertia="0.00267433 0.00282612 0.00089624 -0.00000073 -0.00017389 0.0000004"/>
+      <geom name="base_link_geom" type="mesh" mesh="base_link" material="piper" contype="0" conaffinity="0"/>
+      <body name="link1" pos="0 0 0.123">
+        <inertial pos="0.00032 -0.00041 -0.00348" mass="0.71" fullinertia="0.00050027 0.00040879 0.00045802 0.00000078 0.00000626 0.00000462"/>
+        <joint name="joint1" pos="0 0 0" axis="0 0 1" limited="true" range="-2.618 2.168" armature="0.05" damping="1.0"/>
+        <geom name="link1_geom" type="mesh" mesh="link1" material="piper" contype="0" conaffinity="0"/>
+        <body name="link2" pos="0 0 0" quat="0.04797096 -0.04797092 -0.70547769 -0.70547771">
+          <inertial pos="0.21852 -0.00861 0.00126" mass="1.16" fullinertia="0.00111915 0.06763251 0.067559 0.00182916 0.00019233 0.00000767"/>
+          <joint name="joint2" pos="0 0 0" axis="0 0 1" limited="true" range="0 3.14" armature="0.05" damping="1.0"/>
+          <geom name="link2_geom" type="mesh" mesh="link2" material="piper" contype="0" conaffinity="0"/>
+          <body name="link3" pos="0.28503 0 0" quat="0.62401599 0 0 -0.78141157">
+            <inertial pos="-0.01999 -0.14808 -0.00053" mass="0.5" fullinertia="0.01347608 0.00046377 0.01363321 0.00161034 0.00000066 0.00000162"/>
+            <joint name="joint3" pos="0 0 0" axis="0 0 1" limited="true" range="-2.967 0" armature="0.03" damping="0.8"/>
+            <geom name="link3_geom" type="mesh" mesh="link3" material="piper" contype="0" conaffinity="0"/>
+            <body name="link4" pos="-0.02198 -0.25075 0" quat="0.70710679 0.70710677 0 0">
+              <inertial pos="0.00013 -0.00076 -0.00394" mass="0.38" fullinertia="0.00017844 0.00018914 0.00014613 0.00000062 0.00000067 0.00000408"/>
+              <joint name="joint4" pos="0 0 0" axis="0 0 1" limited="true" range="-1.745 1.745" armature="0.012" damping="0.5"/>
+              <geom name="link4_geom" type="mesh" mesh="link4" material="piper" contype="0" conaffinity="0"/>
+              <body name="link5" pos="0 0 0" quat="0.70710679 -0.70710677 0 0">
+                <inertial pos="0.00018 -0.06104 -0.00227" mass="0.383" fullinertia="0.00172318 0.00017936 0.00171172 0.00000259 0.00000010 0.00000990"/>
+                <joint name="joint5" pos="0 0 0" axis="0 0 1" limited="true" range="-1.22 1.22" armature="0.008" damping="0.4"/>
+                <geom name="link5_geom" type="mesh" mesh="link5" material="piper" contype="0" conaffinity="0"/>
+                <body name="link6" pos="8.8259e-05 -0.091 0" quat="0.70710679 0.70710677 0 0">
+                  <inertial pos="0.00134940815 0 -0.00344975303" mass="0.01655408133" fullinertia="1.52476803967e-6 1.51721319881e-6 2.84541364481e-6 0 1.0017156778e-7 0"/>
+                  <joint name="joint6" pos="0 0 0" axis="0 0 1" limited="true" range="-2.0944 2.0944" armature="0.004" damping="0.3"/>
+                  <geom name="link6_geom" type="mesh" mesh="link6" material="piper" contype="0" conaffinity="0"/>
+                  <site name="ee" pos="0 0 0" size="0.012" rgba="0.5 1 0.7 1"/>
+                  <body name="gripper_base" pos="0 0 0.0045">
+                    <inertial pos="-0.000183807162235591 8.05033155577911e-05 0.0321436689908876" mass="0.45" fullinertia="0.000466573035886 0.000208671755285 0.000443517627645 0 0 0"/>
+                    <geom name="gripper_base_geom" type="mesh" mesh="gripper_base" material="gripper" contype="0" conaffinity="0"/>
+                    <body name="gripper_link1" pos="0 0 0.138" quat="0.70710679 0.70710677 0 0">
+                      <inertial pos="0.00065123185041968 -0.0491929869131989 0.00972258769184025" mass="0.025" fullinertia="1.0831334372e-05 5.43941050918e-06 1.41828415054e-05 3.32108655243e-07 -5.17776964242e-08 1.75746071559e-06"/>
+                      <geom name="gripper_link1_geom" type="mesh" mesh="gripper_link1" material="gripper" contype="0" conaffinity="0"/>
+                    </body>
+                    <body name="gripper_link2" pos="0 0 0.138" quat="0 -0.70710677 0 -0.70710679">
+                      <inertial pos="0.00065123185041968 -0.0491929869131989 0.00972258769184025" mass="0.025" fullinertia="1.0831334372e-05 5.43941050918e-06 1.41828415054e-05 3.32108655243e-07 -5.17776964242e-08 1.75746071559e-06"/>
+                      <geom name="gripper_link2_geom" type="mesh" mesh="gripper_link2" material="gripper" contype="0" conaffinity="0"/>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <!-- Wrist camera rig: pose is written from EE * hand-eye every tick. -->
+    <body name="wrist_cam" mocap="true" pos="0.3 0 0.35">
+      <camera name="wrist" fovy="65.82" resolution="848 530"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <!-- Panel drives these motors with PD + gravity compensation (see simulator.cpp). -->
+    <motor name="act_joint1" joint="joint1" ctrllimited="true" ctrlrange="-120 120"/>
+    <motor name="act_joint2" joint="joint2" ctrllimited="true" ctrlrange="-120 120"/>
+    <motor name="act_joint3" joint="joint3" ctrllimited="true" ctrlrange="-100 100"/>
+    <motor name="act_joint4" joint="joint4" ctrllimited="true" ctrlrange="-40 40"/>
+    <motor name="act_joint5" joint="joint5" ctrllimited="true" ctrlrange="-30 30"/>
+    <motor name="act_joint6" joint="joint6" ctrllimited="true" ctrlrange="-20 20"/>
+  </actuator>
+  <keyframe>
+    <key name="home" qpos="0.2 1.1 -1.0 0.3 0.55 -0.2"/>
+  </keyframe>
+</mujoco>

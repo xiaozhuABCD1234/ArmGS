@@ -1,0 +1,71 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "planner",
+    srcs = ["src/planner.cpp"],
+    hdrs = ["include/armgs/sim/planner.hpp"],
+    includes = ["include"],
+    deps = ["@eigen//:eigen", "//:hand_eye"],
+)
+
+cc_library(
+    name = "viewer",
+    srcs = ["src/viewer.cpp"],
+    hdrs = ["include/armgs/sim/viewer.hpp"],
+    includes = ["include"],
+    deps = ["@mujoco//:mujoco", "//third_party/stb:stb_image_write"],
+    linkopts = ["-lEGL", "-lGL"],
+)
+
+cc_library(
+    name = "simulator",
+    srcs = ["src/simulator.cpp"],
+    hdrs = ["include/armgs/sim/simulator.hpp", "include/armgs/sim/base64.hpp"],
+    includes = ["include"],
+    deps = [
+        ":planner",
+        ":viewer",
+        "//:calibration_io",
+        "@eigen//:eigen",
+        "@mujoco//:mujoco",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_library(
+    name = "server",
+    srcs = ["src/server.cpp", "src/schemas.cpp"],
+    hdrs = ["include/armgs/sim/server.hpp", "include/armgs/sim/schemas.hpp"],
+    includes = ["include"],
+    deps = [
+        ":simulator",
+        "@mujoco//:mujoco",
+        "@nlohmann_json//:json",
+        "@eigen//:eigen",
+    ],
+    linkopts = ["-lpthread"],
+)
+
+cc_binary(
+    name = "armgs_sim",
+    srcs = ["src/main.cpp"],
+    includes = ["include"],
+    deps = [":server", ":simulator"],
+    linkopts = ["-lpthread"],
+)
+
+cc_binary(
+    name = "validate_dataset",
+    srcs = ["src/validate.cpp"],
+    deps = ["@eigen//:eigen", "@nlohmann_json//:json"],
+)
+
+cc_test(
+    name = "planner_test",
+    size = "small",
+    srcs = ["tests/planner_test.cpp"],
+    data = ["//sim/config:config_files"],
+    deps = [":planner", "//:calibration_io", "@eigen//:eigen", "@nlohmann_json//:json"],
+)
