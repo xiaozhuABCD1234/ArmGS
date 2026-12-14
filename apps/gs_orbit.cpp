@@ -70,7 +70,7 @@ Pose to_pose(const hand_eye::Pose &pose) {
 // No IK is needed: every command is a Cartesian target the controller resolves.
 void approach(Motion *driver, const Pose &goal) {
     Pose start{};
-    if (armgs_motion_state(driver, &start) != 0)
+    if (armgs_motion_state(driver, &start) < 0)
         throw std::runtime_error("require enabled, idle CAN MoveL before approach");
     const hand_eye::Pose a = base_from_ee(start), b = base_from_ee(goal);
     const double distance = (b.translation() - a.translation()).norm();
@@ -89,8 +89,8 @@ void approach(Motion *driver, const Pose &goal) {
         pose.translation() = (1 - t) * a.translation() + t * b.translation();
         pose.linear() = from.slerp(t, to).toRotationMatrix();
         Pose measured{};
-        if (armgs_motion_state(driver, &measured) != 0)
-            throw std::runtime_error("lost idle CAN MoveL state during approach");
+        if (armgs_motion_state(driver, &measured) < 0)
+            throw std::runtime_error("lost valid CAN MoveL state during approach");
         const Pose target = continuous(to_pose(pose), measured);
         if (armgs_move_linear(driver, &target))
             throw std::runtime_error("approach MoveL rejected or transmission failed");
@@ -101,7 +101,9 @@ void approach(Motion *driver, const Pose &goal) {
             int state = armgs_motion_state(driver, &now);
             if (state < 0)
                 throw std::runtime_error("invalid PiPER state or stale feedback during approach");
-            if (state == 0 && close_to(now, target))
+            // motion_status=1 means "not arrived" and can stay set after the
+            // arm stops inside the servo deadband; trust the measured pose.
+            if (state >= 0 && close_to(now, target))
                 break;
             if (cancelled || Clock::now() > deadline)
                 throw std::runtime_error("approach stalled, no further commands");
@@ -119,17 +121,44 @@ void wait_arrival(Motion *driver, const Pose &target, std::chrono::seconds limit
         int state = armgs_motion_state(driver, &now);
         if (state < 0)
             throw std::runtime_error("invalid PiPER state or stale feedback");
-        if (state == 0 && close_to(now, target))
+        if (state >= 0 && close_to(now, target))
             return;
         if (cancelled || Clock::now() > deadline)
             throw std::runtime_error("target not reached, no further commands");
     }
 }
 
+// PiPER reports motion_status (flags[7]) as 0 = arrived / 1 = not arrived.
+// Once a target lands inside the servo deadband the flag can remain 1 even
+// though the arm has stopped. Treat the arm as settled when the flag is 0 or
+// the measured joints stay constant for a short window; caller must still
+// verify the pose against the target.
+bool wait_stationary(Motion *driver, int &status_out, std::chrono::milliseconds limit) {
+    Pose pose{};
+    Joints a{}, b{};
+    auto deadline = Clock::now() + limit;
+    status_out = armgs_motion_state(driver, &pose);
+    if (status_out < 0 || armgs_motion_joints(driver, a.data()) != 0)
+        return false;
+    if (status_out == 0)
+        return true;
+    while (Clock::now() < deadline) {
+        std::this_thread::sleep_for(120ms);
+        status_out = armgs_motion_state(driver, &pose);
+        if (status_out < 0 || armgs_motion_joints(driver, b.data()) != 0)
+            return false;
+        if ((b - a).cwiseAbs().maxCoeff() < 0.002)
+            return true;
+        a = b;
+    }
+    return false;
+}
+
 // Move to a joint target through the controller's joint interpolation. The
 // Cartesian approach cannot start here: this folded pose sits on a joint limit,
 // so every small Cartesian step needs a joint outside its range.
-void joint_approach(Motion *driver, const Joints &goal) {
+void joint_approach(Motion *driver, const Joints &goal,
+                    const std::function<void(const Joints &)> &safety = {}) {
     Joints start{};
     if (armgs_motion_joints(driver, start.data()) != 0)
         throw std::runtime_error("missing joint feedback before joint approach");
@@ -155,7 +184,12 @@ void joint_approach(Motion *driver, const Joints &goal) {
             if (flags[3] != 0)
                 throw std::runtime_error("PiPER reported robot_status " +
                                          std::to_string(flags[3]));
-            if (flags[7] == 0 && (now - target).cwiseAbs().maxCoeff() < 0.03)
+            if (safety)
+                safety(now);
+            // Accept a measured pose within our step tolerance: motion_status
+            // (1 = not arrived) may stay set after stopping in the deadband
+            // (e.g. a 0.004 rad target that settles at 0.000).
+            if ((now - target).cwiseAbs().maxCoeff() < 0.03)
                 break;
             if (cancelled || Clock::now() > deadline)
                 throw std::runtime_error("joint approach stalled");
@@ -268,17 +302,18 @@ CartesianPath check_cartesian_path(const Pose &start_pose, const Joints &start_j
 // Switch to MoveJ, drive to the first planned waypoint, then restore MoveL and
 // make a small Cartesian correction if the controller stopped near the target.
 void joint_start_to_first(Motion *driver, const std::vector<OrbitPoint> &path,
-                          const std::vector<Joints> &planned) {
+                          const std::vector<Joints> &planned,
+                          const std::function<void(const Joints &)> &safety = {}) {
     if (armgs_set_move_mode(driver, 1))
         throw std::runtime_error("cannot switch to MoveJ");
     std::this_thread::sleep_for(300ms);
-    joint_approach(driver, planned.front());
+    joint_approach(driver, planned.front(), safety);
     if (armgs_set_move_mode(driver, 2))
         throw std::runtime_error("cannot switch back to MoveL");
     std::this_thread::sleep_for(300ms);
     Pose current{};
-    if (armgs_motion_state(driver, &current) != 0)
-        throw std::runtime_error("controller is not idle after the joint approach");
+    if (armgs_motion_state(driver, &current) < 0)
+        throw std::runtime_error("missing valid MoveL feedback after the joint approach");
     if (!close_to(current, path.front().target)) {
         const Pose command = continuous(path.front().target, current);
         if (armgs_move_linear(driver, &command))
@@ -316,11 +351,18 @@ void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &c
     } while (status < 0 && !cancelled && Clock::now() < deadline);
     if (status < 0)
         throw std::runtime_error(
-            "require enabled, idle CAN MoveL at the first pose with fresh feedback");
+            "require enabled CAN MoveL with fresh feedback at the first pose");
     if (!close_to(actual, path.front().target)) {
         if (auto_start) {
-            if (status != 0)
-                throw std::runtime_error("require enabled, idle CAN MoveL before auto start");
+            if (status != 0) {
+                int settled = -1;
+                if (!wait_stationary(driver.get(), settled, 2s))
+                    throw std::runtime_error(
+                        "require idle CAN MoveL before auto start (arm is still moving)");
+                std::cout << "Motion status " << status
+                          << " but joints are stationary; continuing auto start" << std::endl;
+                armgs_motion_state(driver.get(), &actual);
+            }
             Joints start_joints{};
             if (armgs_motion_joints(driver.get(), start_joints.data()) != 0)
                 throw std::runtime_error("missing joint feedback before auto start");
@@ -335,7 +377,11 @@ void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &c
                 check_joint_path(start_joints, planned.front(), wrist, scene);
             if (joint.safe) {
                 std::cout << "Auto start: joint approach" << std::endl;
-                joint_start_to_first(driver.get(), path, planned);
+                joint_start_to_first(driver.get(), path, planned,
+                                     [&](const Joints &q) {
+                                         check_collision(checked_start(q), calibration.camera_to_parent,
+                                                         scene);
+                                     });
             } else {
                 const CartesianPath cartesian = check_cartesian_path(
                     actual, start_joints, path.front().target, wrist, scene);
@@ -352,22 +398,31 @@ void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &c
             if (!joint_start && status != 0)
                 throw std::runtime_error("require idle CAN MoveL before the Cartesian approach");
             if (joint_start)
-                joint_start_to_first(driver.get(), path, planned);
+                joint_start_to_first(driver.get(), path, planned,
+                                     [&](const Joints &q) {
+                                         check_collision(checked_start(q), calibration.camera_to_parent,
+                                                         scene);
+                                     });
             else
                 approach(driver.get(), path.front().target);
         }
-        if (armgs_motion_state(driver.get(), &actual) != 0 ||
+        if (armgs_motion_state(driver.get(), &actual) < 0 ||
             !close_to(actual, path.front().target))
             throw std::runtime_error("approach ended away from the first pose");
     } else if (status != 0) {
-        throw std::runtime_error("require idle CAN MoveL at the first pose with fresh feedback");
+        int settled = -1;
+        if (!wait_stationary(driver.get(), settled, 2s))
+            throw std::runtime_error("require idle CAN MoveL at the first pose (arm is still moving)");
+        std::cout << "Motion status " << status
+                  << " but joints are stationary; continuing at the first pose" << std::endl;
     }
     auto verify = [&](size_t index, bool arrived) {
         Joints q;
         if (armgs_motion_joints(driver.get(), q.data()) != 0)
             throw std::runtime_error("missing or stale joint feedback");
-        check_collision(q, calibration.camera_to_parent, scene);
-        if (arrived && (q - planned.at(index)).cwiseAbs().maxCoeff() > .035)
+        const Joints checked = checked_start(q);
+        check_collision(checked, calibration.camera_to_parent, scene);
+        if (arrived && (checked - planned.at(index)).cwiseAbs().maxCoeff() > .035)
             throw std::runtime_error("measured joints differ from planned IK branch");
     };
     verify(0, true);
@@ -411,8 +466,9 @@ void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &c
         int state = armgs_motion_state(driver.get(), &pose);
         if (state < 0)
             throw std::runtime_error("invalid PiPER state or stale feedback");
-        verify(current, state == 0 && close_to(pose, path[current].target));
-        if (state)
+        const bool at_target = close_to(pose, path[current].target);
+        verify(current, at_target);
+        if (!at_target)
             throw MotionDetected("moving");
         return pose;
     };
@@ -420,7 +476,7 @@ void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &c
         check();
         verify(current - 1, true);
         Pose measured{};
-        if (armgs_motion_state(driver.get(), &measured) != 0)
+        if (armgs_motion_state(driver.get(), &measured) < 0)
             throw std::runtime_error("require idle CAN MoveL before each move");
         const Pose command = continuous(target, measured);
         // Another safe-point check right before issuing the target, so a pause
@@ -507,9 +563,16 @@ void ensure_motion_ready(Motion *driver, bool switch_mode, int speed_percent, co
     if (cancelled)
         throw std::runtime_error(std::string("interrupted before ") + mode);
     if (status < 0)
-        throw std::runtime_error(std::string("require enabled, idle CAN MoveL before ") + mode);
-    if (status != 0)
-        throw std::runtime_error(std::string("require idle CAN MoveL before ") + mode);
+        throw std::runtime_error(std::string("require enabled CAN MoveL with fresh feedback before ") +
+                                 mode);
+    if (status != 0) {
+        int settled = -1;
+        if (!wait_stationary(driver, settled, 2s))
+            throw std::runtime_error(std::string("require idle CAN MoveL before ") + mode +
+                                     " (arm is still moving)");
+        std::cout << "Motion status " << status << " but joints are stationary; continuing"
+                  << std::endl;
+    }
 }
 
 // Joint targets in <= 0.15 rad steps, waiting for idle and a small arrival
@@ -537,7 +600,7 @@ void move_joint_path(Motion *driver, const Joints &goal) {
             if (flags[3] != 0)
                 throw std::runtime_error("PiPER reported robot_status " +
                                          std::to_string(flags[3]));
-            if (flags[7] == 0 && (now - target).cwiseAbs().maxCoeff() < 0.03)
+            if ((now - target).cwiseAbs().maxCoeff() < 0.03)
                 break;
             if (cancelled || Clock::now() > deadline)
                 throw std::runtime_error("MoveJ target not reached, no further commands");

@@ -261,9 +261,11 @@ pub unsafe extern "C" fn armgs_motion_state(handle: *mut Piper, out: *mut Pose) 
 pub unsafe extern "C" fn armgs_move_linear(handle: *mut Piper, target: *const Pose) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let driver = unsafe { handle.as_ref() }?;
-        let (current, 0) = motion_state(driver)? else {
-            return None;
-        };
+        // motion_status 0 = arrived, 1 = not arrived. The flag can remain 1
+        // after the arm stops inside the servo deadband; callers verify the
+        // measured pose before issuing the next MoveL, so accept either
+        // valid status here (motion_state already rejects unknown values).
+        let (current, _status) = motion_state(driver)?;
         let v = unsafe { target.as_ref() }?.values;
         if !v.iter().all(|x| x.is_finite())
             || (0..3)

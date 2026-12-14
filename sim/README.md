@@ -145,7 +145,7 @@ datasets/sim_YYYYMMDD_HHMMSS/
 - `web/src/app/targetBridge.ts` + `Panel.tsx`：「扫描目标」点选完成后可点「用于轨迹测试（带入并规划）」，通过 sessionStorage 交接中心坐标并切到「轨迹测试」；后者保留当前半径/仰角/扫掠参数、替换中心后自动规划。轨迹测试顶部可「去点选目标」返回。
 - `web/src/app/state.ts`：`PanelId` 增加 `sim`（`STATE_VERSION=4`）；默认激活「扫描目标」；3D 面板订阅 `/armgs/plan`、`/robot_description`、`/armgs/points`，并把 `/joint_states` 设为可见；隐藏 URDF/TF 坐标轴，使用 headlight 与近距离取景；旧配置迁移时补上「轨迹测试」面板与关节话题。
 - `web/src/panels/jointStates.ts`：注册为 3D 场景扩展，按 URDF 的 axis/type 把 `/joint_states` 写入各 link frame 的 offset——**Lichtblick v1.32.0 自带的 Urdfs 只把关节角显示在设置面板里，不写回变换树**，所以只订阅话题机械臂仍不会动；该扩展不改动子模块。
-- 原有真机桥接、3D/图像/扫描目标面板保留；扫描目标与点选元数据格式未变，`target.json` 的 `wrist_matrix` 仍为行主序、与 `handeye.json` 一致。真机桥接新增 `--joints`（`piper --joints` → 20 Hz `/joint_states`）与 `--urdf`/`--mesh-base`，3D 机械臂可随真机关节运动；2026-12-15 在 dm-nx 完成真机低速（10%）两次 24 视角自动拍摄，并验证了执行期间 3D 随真实关节运动（`--no-camera` 模式；最终数据 `orbit_real02`）。`--no-camera` 会每秒向观看者重发 URDF，否则 3D 只看到话题声明、不加载机械臂。
+- 原有真机桥接、3D/图像/扫描目标面板保留；扫描目标与点选元数据格式未变，`target.json` 的 `wrist_matrix` 仍为行主序、与 `handeye.json` 一致。真机桥接新增 `--joints`（`piper --joints` → 20 Hz `/joint_states`）与 `--urdf`/`--mesh-base`，3D 机械臂可随真机关节运动；2026-12-15 在 dm-nx 完成真机低速（10%）三次 24 视角自动拍摄，其中第三次（`real_20261215_012743`）为浏览器里「点选目标 → 规划 → 开始执行 → 回零」完整闭环，执行期间 3D 随真实关节运动、相机显示最近保存视角；详见根 README 真机联调一节。`--no-camera` 会每秒向观看者重发 URDF，否则 3D 只看到话题声明、不加载机械臂。
 
 ## 模型与开源组件
 
