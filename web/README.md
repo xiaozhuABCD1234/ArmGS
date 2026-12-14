@@ -7,9 +7,11 @@ ArmGS 自己的 Web 上位机。界面与数据管线直接复用 [Lichtblick](h
 | 目录 | 作用 |
 | --- | --- |
 | `src/app/` | 应用外壳：Provider 栈、连接条、分栏布局、面板宿主 |
-| `src/panels/armgs/` | 扫描目标点选面板（`Panel.tsx` 为纯面板，`index.tsx` 为 Lichtblick 适配层） |
-| `src/panels/sim/` | MuJoCo 仿真控制面板（规划参数、开始/暂停/继续/停止/回零/点动、实时相机、已拍视角与残差） |
-| `src/panels/threeD.tsx` | 托管 Lichtblick 的 3D 与图像面板 |
+| `src/panels/armgs/` | 扫描目标点选面板（`Panel.tsx` 为纯面板，`index.tsx` 为 Lichtblick 适配层）；点选后可「用于轨迹测试」交接 |
+| `src/panels/sim/` | 「轨迹测试」面板（点选目标带入、规划参数、规划/开始执行/暂停/继续/停止/回零/点动、实时相机、已拍视角与残差） |
+| `src/panels/threeD.tsx` | 托管 Lichtblick 的 3D 与图像面板，并注册关节动画扩展 |
+| `src/panels/jointStates.ts` | 订阅 `/joint_states`，按 URDF 轴/类型更新 3D link frame；补 Lichtblick Urdfs 不写回变换树的缺口 |
+| `src/app/targetBridge.ts` | 「扫描目标」→「轨迹测试」的目标交接与面板切换事件 |
 | `src/shims/` | 浏览器缺失的 Node 全局量替身（`Buffer`、`process`、`React`） |
 | `bridge.mjs` | Foxglove WebSocket 遥测桥接，录制 MCAP |
 | `build.mjs` | esbuild 构建，负责源码别名、资源 loader 与 Node 内置模块替身 |
@@ -25,6 +27,7 @@ ArmGS 自己的 Web 上位机。界面与数据管线直接复用 [Lichtblick](h
 - `build.mjs` 会在构建期改写两处上游源码文本，命中失败会直接报错：
   - `FoxgloveWebSocketPlayer/WorkerSocketAdapter.ts` 里 `new Worker(new URL("./worker", …))` 改成固定产物路径。
   - `ThreeDeeRender/renderables/Images/ImageRenderable.ts` 在替换贴图前补一次 `ImageBitmap.close()`。上游在帧尺寸不变时直接 `canvasTexture.image = decodedImage`，旧位图永远不会 `close()`，Firefox 会把它们继续留在图像缓存里，长时间显示彩色图后上位机内存会一直涨（实测到数 GB）。
+- 关节动画不改子模块：Lichtblick v1.32.0 的 `Urdfs` 只把 `/joint_states` 显示在设置面板，不更新 URDF 姿态。ArmGS 通过 `customSceneExtensions` 注册 `JointStateAnimator`，直接写 link frame 的 `offsetEulerDegrees` / `offsetPosition`，与 Urdfs 手动关节调节使用同一变换机制。
 
 ## 构建与运行
 
@@ -41,7 +44,7 @@ npm ci
 npm run build        # 产物在 dist/，含单文件桥接 dist/bridge.mjs
 npm run dev          # 监听模式，http://127.0.0.1:8090
 npm run typecheck    # 只检查本项目源码
-npm test             # 桥接与面板测试
+npm test             # 桥接、面板、点选数学、目标交接、关节动画与仿真服务集成测试
 ```
 
 `npm ci` 会通过 `postinstall` 在子模块目录下建立指向本项目 `node_modules` 的软链接，这样 TypeScript 与 esbuild 才能按标准 Node 规则解析 Lichtblick 源码里的裸导入。
@@ -56,10 +59,10 @@ npm start -- --calibration ../captures/calib/handeye.json --can can0 [--host 0.0
 
 ## 面板
 
-- **3D**：Lichtblick 原生 3D 渲染，用于查看点云、TF、网格与规划轨迹。默认显示桥接从对齐深度反投影出的基座系点云；相机彩色图平面默认关闭，可在面板设置中重新打开，此时 `planarProjectionFactor` 已设为 1，避免 Lichtblick 默认球面投影把画面显示成曲面。3D 默认取景对准基座前方约 0.22 米、高约 0.20 米处（相机距离 1.45），使用深色背景与 headlight 光照，并关闭 TF 标签、缩小坐标轴。仿真服务还会默认显示 URDF、规划轨迹与 `/robot_description`。
+- **3D**：Lichtblick 原生 3D 渲染，用于查看点云、TF、网格与规划轨迹。默认显示桥接从对齐深度反投影出的基座系点云；相机彩色图平面默认关闭，可在面板设置中重新打开，此时 `planarProjectionFactor` 已设为 1，避免 Lichtblick 默认球面投影把画面显示成曲面。3D 默认取景对准基座前方约 0.22 米、高约 0.20 米处（相机距离 1.45），使用深色背景与 headlight 光照，并关闭 TF 标签、缩小坐标轴。仿真服务还会默认显示 URDF、规划轨迹与 `/robot_description`；`/joint_states` 由 ArmGS 关节扩展驱动 URDF 实时运动。
 - **图像**：同一渲染内核的图像模式。
-- **扫描目标**：ArmGS 点选面板。首个有效点击冻结当前帧；顶面模式依次点击物体顶面中心与旁边桌面，表面模式点一次；核对基座坐标后下载 `target.json`。右键、Esc 或拖动回放时间轴都会清空选择。
-- **仿真**：对接 `sim/` 的 MuJoCo 仿真服务。通过 `GET /api/state` 轮询状态、`POST /api/command` 发送规划/开始/暂停/继续/停止/回零/复位/点动，直接拉取 `/api/camera.jpg` 与 `/api/views/<n>.jpg` 显示实时相机和已拍缩略图，并展示规划可达性、残差与数据集路径。它**不走桥接**，需要 `armgs_sim --serve` 同时提供 `web/dist`、REST 与 Foxglove WS；若页面由 `npm run dev`（8090）提供，面板按 `?api=`、`?connect=` 或 `http://<hostname>:8765` 推导后端地址。真机桥接模式下该面板会显示未连接，请切到「扫描目标」。
+- **扫描目标**：ArmGS 点选面板。首个有效点击冻结当前帧；顶面模式依次点击物体顶面中心与旁边桌面，表面模式点一次；核对基座坐标后下载 `target.json`，或点「用于轨迹测试（带入并规划）」把中心交给轨迹测试面板。点选同时接受 PNG（真机桥接）与 JPEG（仿真）压缩图，要求 color/depth/intrinsics/pick 四路同时间戳；`wrist_matrix` 为行主序，与 `handeye.json` 一致。右键、Esc 或拖动回放时间轴都会清空选择。
+- **轨迹测试**：对接 `sim/` 的 MuJoCo 仿真服务，用于验证轨迹规划与执行，而不是单独的“仿真演示”。通过 `GET /api/state` 轮询状态、`POST /api/command` 发送规划/开始执行/暂停/继续/停止/回零/复位/点动；展示规划可达性、当前关节角与末端位置、实时相机、已拍缩略图与残差。点选目标带入后会自动按当前半径/仰角/扫掠参数规划；规划只做 IK/碰撞预检，点「开始执行」才运动。它**不走桥接**，需要 `armgs_sim --serve` 同时提供 `web/dist`、REST 与 Foxglove WS；若页面由 `npm run dev`（8090）提供，面板按 `?api=`、`?connect=` 或 `http://<hostname>:8765` 推导后端地址。真机桥接模式下该面板会显示未连接，请切到「扫描目标」。
 
 ## 部署到设备
 
@@ -98,17 +101,19 @@ node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
 
 | 话题 | Schema | 来源 |
 | --- | --- | --- |
-| /armgs/color | foxglove.CompressedImage | 桥接 / 仿真 |
-| /armgs/depth | foxglove.RawImage，16UC1 | 桥接 |
+| /armgs/color | foxglove.CompressedImage；桥接 PNG，仿真 JPEG | 桥接 / 仿真 |
+| /armgs/depth | foxglove.RawImage，16UC1 小端毫米；与 color/intrinsics/pick 同时间戳 | 桥接 / 仿真 |
 | /armgs/intrinsics | foxglove.CameraCalibration | 桥接 / 仿真 |
 | /armgs/tf | foxglove.FrameTransform，base 到 camera | 桥接 / 仿真 |
 | /armgs/points | foxglove.PointCloud，基座系 XYZ + RGBA。桥接按 2 像素抽稀、每 2 帧发布一次，深度限制 0.05–3 米；仿真发布当前视角点云 | 桥接 / 仿真 |
-| /armgs/pick | armgs.PickMetadata，深度比例、原始时间、标定矩阵和光学坐标到基座的矩阵 | 桥接 |
+| /armgs/pick | armgs.PickMetadata；`mm_per_unit`、`wrist`（行主序）与 `base_camera`（列主序） | 桥接 / 仿真 |
 | /robot_description | std_msgs/String，可选；仿真按连接 Host 把网格 URL 改写为 `http://<host>/model/...` | 桥接 / 仿真 |
-| /joint_states | sensor_msgs/JointState，6 关节弧度 | 仿真 |
+| /joint_states | sensor_msgs/JointState，6 关节弧度；3D 关节扩展据此驱动 URDF | 仿真 |
 | /armgs/plan | foxglove.PointCloud，规划轨迹采样点（拍摄点绿色、路径点琥珀色） | 仿真 |
 
 只有图像、深度、内参和点选元数据具有相同的桥接时间戳时才允许点选。按针孔模型近似，未校正畸变；中心像素无效或 5×5 邻域一致性不足时拒绝点选。
+
+仿真在 3D 面板中按 50 ms（20 Hz）广播关节角，RGB-D 与点选元数据随新相机帧（约 6 Hz）一起发送，点云约 480 ms 更新；真机桥接当前不发布 `/joint_states`，因此真机模式下 3D 机械臂仍为静态。
 
 仿真服务的 REST、WebSocket 与静态站点同占 8765 端口；真机桥接也默认使用 8765，因此同一端口不要同时启动两者。仿真接口字段见 [sim/docs/api.md](../sim/docs/api.md)。
 

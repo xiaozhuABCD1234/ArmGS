@@ -297,7 +297,7 @@ C++ 接口见 [hand_eye.hpp](include/armgs/hand_eye.hpp)，标定文件读写见
 
 ## MuJoCo 仿真与自动采集演示
 
-没有实机时，可以用 C++ MuJoCo 仿真跑通「规划 → 运动 → 停稳拍摄 → 导出 → 上位机」整条链路：官方 PiPER + AGX 夹爪模型、腕部相机、自动环绕采集、`transforms.json` 导出、数据集自检，以及复用 Lichtblick 的「仿真」面板。详细架构、命令与限制见 [sim/README.md](sim/README.md)，可行性、开源组件与许可证、覆盖限制见 [sim/docs/feasibility.md](sim/docs/feasibility.md)。
+没有实机时，可以用 C++ MuJoCo 仿真测试机械臂轨迹规划，并跑通「点选目标 → 规划 → 关节运动 → 3D 显示 → 停稳拍摄 → 导出 → 自检」整条链路：官方 PiPER + AGX 夹爪模型、腕部相机、自动环绕采集、`transforms.json` 导出、数据集自检，以及复用 Lichtblick 的上位机（「扫描目标」+「轨迹测试」面板）。详细架构、命令与限制见 [sim/README.md](sim/README.md)，可行性、开源组件与许可证、覆盖限制见 [sim/docs/feasibility.md](sim/docs/feasibility.md)。
 
 ```sh
 # 仿真依赖 web/dist；首次或改动前端后先构建
@@ -307,7 +307,7 @@ npm --prefix web run build
 # 本机默认 Bazel 输出根不可写，统一指定 --output_user_root；可写环境可省略
 bazel --output_user_root=/tmp/bazel-armgs build //sim:armgs_sim //sim:validate_dataset
 
-# 无界面自动采集（约 17 秒），产物在 datasets/sim_<UTC 时间戳>/
+# 无界面自动采集（约 18 秒），产物在 datasets/sim_<UTC 时间戳>/
 ./bazel-bin/sim/armgs_sim --auto --out datasets
 ./bazel-bin/sim/validate_dataset datasets/sim_YYYYMMDD_HHMMSS
 
@@ -316,11 +316,12 @@ bazel --output_user_root=/tmp/bazel-armgs build //sim:armgs_sim //sim:validate_d
 # 浏览器打开 http://127.0.0.1:8765/
 ```
 
-- 默认自动采集 **24 视角 / 76 航点**：方位 158°–202°、3 层仰角 45°/57°/69°；数据集自检通过（最大重投影偏离 3.31 px、跟踪残差 0.979 mm / 0.0033 rad；UI 点击流程另采集 `datasets/sim_20261214_151054`，含暂停/继续，亦通过，详见 feasibility 4.8）。
+- 上位机流程：默认进入「扫描目标」，在仿真相机上点选「顶面+桌面」→ 点「用于轨迹测试（带入并规划）」自动切到「轨迹测试」并规划 → 3D 面板同步显示轨迹与 URDF 关节运动（点「开始执行」后机械臂实际按轨迹运动、当前关节角实时刷新）。也可在「轨迹测试」里手填中心、调半径/仰角/扫掠角、暂停/继续/停止/回零/复位/点动。
+- 默认自动采集 **24 视角 / 74 航点**：方位 158°–202°、3 层仰角 50°/60°/70°；数据集自检通过（最大重投影偏离 3.37 px、跟踪残差 0.999 mm / 0.003 rad；UI 点选+执行流程采集 `datasets/sim_20261214_154618`，通过：最大 3.66 px / 1.075 mm · 0.003 rad；同一 `target.json` 交给 `gs_orbit --target --scene` 也通过 IK/碰撞预检，详见 feasibility 4.8）。
 - **覆盖限制**：受真实手眼安装与 J5 腕部限位（±1.22 rad）限制，当前只覆盖约 44° 方位弧，不覆盖全周/背面；首期按可达弧尽力采集。若要全周，需转台、改相机支架安装角或调整目标/臂位并重新标定。
-- 单端口同时托管 `web/dist`、`/api/*`、`/model/*` 与 Foxglove WS（`/robot_description`、`/joint_states`、`/armgs/color|intrinsics|points|plan|tf`）；接口见 [sim/docs/api.md](sim/docs/api.md)。
+- 单端口同时托管 `web/dist`、`/api/*`、`/model/*` 与 Foxglove WS（`/robot_description`、`/joint_states`、`/armgs/color|depth|intrinsics|pick|points|plan|tf`）；接口见 [sim/docs/api.md](sim/docs/api.md)。
 - 仿真只验证软件链路与格式自洽，**不证明真机精度或 3DGS 画质**；3DGS 训练与 Nerfstudio 实际解析本次未运行。
-- 本机实测自动采集 `datasets/sim_20261214_151019`、UI 流程 `datasets/sim_20261214_151054`（`datasets/` 已忽略）；截图见 [sim/docs/images/](sim/docs/images/)。
+- 本机实测自动采集 `datasets/sim_20261214_154528`、UI 点选+执行流程 `datasets/sim_20261214_154618`（`datasets/` 已忽略）；截图见 [sim/docs/images/](sim/docs/images/)。
 
 ## 参与开发
 
