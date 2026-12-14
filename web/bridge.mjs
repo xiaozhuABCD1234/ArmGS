@@ -547,8 +547,23 @@ try {
     })().catch((err) => console.error("关节流失败:", err?.message ?? err));
   }
   if (!useCamera) {
-    // 关节流在 jointsTask 里持续发布；这里只保持进程与 WebSocket 存活。
-    while (!stop) await delay(200);
+    // 关节流在 jointsTask 里持续发布。没有相机循环时也要周期发布 URDF，
+    // 否则 3D 面板收不到 /robot_description，机械臂不会出现（也不会随关节动）。
+    const robot = urdf === undefined ? undefined : Buffer.from(JSON.stringify({ data: urdf }));
+    let lastRobot = 0;
+    while (!stop) {
+      if (robot !== undefined && Date.now() - lastRobot >= 1000) {
+        const ready = readyPeers();
+        if (ready.length > 0) {
+          const time = BigInt(Date.now()) * 1000000n;
+          for (const { server, ids } of ready) {
+            server.sendMessage(ids.get("/robot_description"), time, robot);
+          }
+          lastRobot = Date.now();
+        }
+      }
+      await delay(200);
+    }
   }
   let sequence = 0,
     lastFrame = 0,

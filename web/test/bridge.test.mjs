@@ -540,7 +540,8 @@ test("--no-camera 只发布 URDF 与关节状态", { timeout: 10000 }, async (t)
   const client = new protocol.FoxgloveClient({ ws });
   const advertised = [];
   const ids = new Map();
-  let jointsCount = 0;
+  let jointsCount = 0,
+    robot;
   client.on("advertise", (channels) => {
     for (const c of channels) {
       advertised.push(c.topic);
@@ -548,14 +549,17 @@ test("--no-camera 只发布 URDF 与关节状态", { timeout: 10000 }, async (t)
     }
   });
   client.on("message", (msg) => {
-    if (ids.get(msg.subscriptionId) === "/joint_states") jointsCount++;
+    const topic = ids.get(msg.subscriptionId);
+    if (topic === "/joint_states") jointsCount++;
+    if (topic === "/robot_description") robot = JSON.parse(new TextDecoder().decode(msg.data));
   });
   const deadline = Date.now() + 5000;
-  while (Date.now() < deadline && jointsCount < 2) {
+  while (Date.now() < deadline && (jointsCount < 2 || robot == undefined)) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.deepEqual(advertised.sort(), ["/joint_states", "/robot_description"]);
   assert.ok(jointsCount >= 2, "应持续收到关节状态");
+  assert.equal(robot?.data, '<robot name="test"><link name="base"/></robot>');
   const exited = once(child, "exit");
   child.kill("SIGINT");
   assert.equal((await exited)[0], 0);
