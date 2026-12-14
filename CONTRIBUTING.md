@@ -94,3 +94,9 @@ ArmGS 从 `0.0.1` 开始，遵循 [语义化版本 2.0.0](https://semver.org/lan
 ```
 
 例如 `0.0.1-rc.1+build.007` 合法，`0.0.01` 和 `0.0.1-rc.01` 因数字前导零不合法。
+
+## 调试上位机
+
+项目不使用 Python。上位机以 Lichtblick 为可视化平台，实时遥测使用 Foxglove WebSocket，录制使用 MCAP，消息优先使用 Foxglove Schemas 或 ROS 标准消息，机器人模型使用 URDF。自定义调试工具优先使用 Lichtblick Extension API，Web 采用 React、Vue 3、Radix UI、Tailwind CSS 等成熟开源技术。
+
+未经明确批准，不得自行实现 3D 渲染引擎、URDF 解析器、TF 坐标变换系统、点云或 SLAM 地图渲染器、实时曲线绘制引擎、录制和回放引擎、拖拽面板布局系统或已有标准通信协议的编解码器。优先复用平台原生面板和现成库。验证步骤见 [Web 调试说明](web/README.md)。

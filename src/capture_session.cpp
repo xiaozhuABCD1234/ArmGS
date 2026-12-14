@@ -42,25 +42,25 @@ std::string indexed(std::string_view prefix, unsigned long id) {
 
 bool empty(const fs::path &dir) { return fs::directory_iterator(dir) == fs::directory_iterator(); }
 
-Eigen::Matrix3d rotation(const Pose &p) {
+} // namespace
+hand_eye::Pose base_from_ee(const Pose &p) {
+    for (double v : p.values)
+        if (!std::isfinite(v))
+            throw std::runtime_error("invalid pose");
+    auto t = hand_eye::Pose::Identity();
+    t.translation() = Eigen::Map<const Eigen::Vector3d>(p.values);
     using namespace Eigen;
-    return (AngleAxisd(p.values[5], Vector3d::UnitZ()) *
-            AngleAxisd(p.values[4], Vector3d::UnitY()) * AngleAxisd(p.values[3], Vector3d::UnitX()))
-        .matrix();
+    t.linear() =
+        (AngleAxisd(p.values[5], Vector3d::UnitZ()) * AngleAxisd(p.values[4], Vector3d::UnitY()) *
+         AngleAxisd(p.values[3], Vector3d::UnitX()))
+            .matrix();
+    return t;
 }
 void check_motion(const Pose &a, const Pose &b) {
-    for (auto p : {&a, &b})
-        for (double v : p->values)
-            if (!std::isfinite(v))
-                throw std::runtime_error("invalid pose");
-    double distance =
-        (Eigen::Map<const Eigen::Vector3d>(a.values) - Eigen::Map<const Eigen::Vector3d>(b.values))
-            .norm();
-    double angle = Eigen::AngleAxisd(rotation(a).transpose() * rotation(b)).angle();
-    if (distance > 0.0005 || angle > 0.002)
-        throw std::runtime_error("pose changed >0.5 mm or >0.002 rad; hold still and retry");
+    auto delta = base_from_ee(a).inverse() * base_from_ee(b);
+    if (delta.translation().norm() > 0.0005 || Eigen::AngleAxisd(delta.linear()).angle() > 0.002)
+        throw MotionDetected("pose changed >0.5 mm or >0.002 rad; hold still and retry");
 }
-} // namespace
 CaptureSession::CaptureSession(fs::path path) : root(std::move(path)) {
     fs::create_directories(root);
     if (fs::exists(root / "RobotPoses.dat"))
@@ -70,8 +70,7 @@ CaptureSession::CaptureSession(fs::path path) : root(std::move(path)) {
         if (name.starts_with(session_prefix)) {
             auto suffix = name.substr(std::char_traits<char>::length(session_prefix));
             if (!digits(suffix) || suffix.size() > 9 || entry.is_symlink() ||
-                !entry.is_directory() ||
-                !batches.emplace(std::stoul(suffix), entry.path()).second)
+                !entry.is_directory() || !batches.emplace(std::stoul(suffix), entry.path()).second)
                 throw std::runtime_error("invalid or duplicate session: " + name);
         } else if (digits(name)) {
             throw std::runtime_error("view " + name + " is outside a session; move it into " +
@@ -96,8 +95,8 @@ CaptureSession::CaptureSession(fs::path path) : root(std::move(path)) {
             // Views are numbered without gaps from 001 so undo and resume stay
             // unambiguous even across sessions.
             if (id != frames.size() + 1)
-                throw std::runtime_error("expected view " + indexed("", frames.size() + 1) + " in " +
-                                         dir.filename().string() + ", found " + name);
+                throw std::runtime_error("expected view " + indexed("", frames.size() + 1) +
+                                         " in " + dir.filename().string() + ", found " + name);
             frames.emplace(id, view.second);
             for (auto file : {"pose.csv", "color.ppm", "depth.pgm", "camera.csv"}) {
                 auto p = view.second / file;
@@ -124,7 +123,7 @@ fs::path CaptureSession::new_session() {
     return dir;
 }
 fs::path CaptureSession::ensure_session() { return active.empty() ? new_session() : active; }
-fs::path CaptureSession::capture(Camera &camera, const std::function<Pose()> &read) {
+fs::path CaptureSession::capture(Camera &camera, const std::function<Pose()> &read, Frame *saved) {
     auto last = frames.empty() ? 0UL : frames.rbegin()->first;
     if (last == std::numeric_limits<unsigned long>::max())
         throw std::overflow_error("view index overflow");
@@ -178,6 +177,8 @@ fs::path CaptureSession::capture(Camera &camera, const std::function<Pose()> &re
         }
     }
     frames.emplace(last + 1, target);
+    if (saved)
+        *saved = std::move(frame);
     return target;
 }
 void CaptureSession::export_3dgs(const fs::path &destination,

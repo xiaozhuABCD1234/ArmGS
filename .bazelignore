@@ -3,3 +3,6 @@ cameras/g305/build
 captures
 datasets
 cameras/g305/captures
+.cache
+web/node_modules
+third_party/lichtblick

@@ -1,9 +1,10 @@
 # ArmGS
 
-ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈和离线手眼标定。尚未实现机械臂自动运动或 3DGS 训练。
+ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈、离线手眼标定和 3DGS 到位自动采集。支持 PiPER 环绕运动采集，尚未实现 3DGS 训练。
 
 ## 目录结构
 
+- `web/` 是调试上位机，复用 Lichtblick 源码并包含遥测桥接程序；`third_party/lichtblick` 为其只读子模块。
 - `apps/` 只放命令行程序入口，负责解析参数、调用库和输出结果。
 - `src/` 放视角规划、手眼标定、标定文件读写和采集会话的实现，对应头文件放在 `include/armgs/`。
 - `cameras/` 和 `robots/` 分别放相机和机械臂驱动。
@@ -27,6 +28,8 @@ bazel run //:armgs -- --preview
 | 视角规划 | //:core、//:armgs | 输出 144 个角度，非机器人运动轨迹 |
 | 相机 | //cameras/g305:camera、:driver、:g305 | [G305 独立编译和采集](cameras/g305/README.md) |
 | 机械臂 | //robots/piper:driver、:piper | C++ 调用 Rust，单次读取位姿 |
+| 环绕扫描 | //:gs_orbit | [轨迹预览与执行](#环绕扫描) |
+| 3DGS 采集 | //:gs_capture | [停稳后自动采集](#3dgs-自动采集) |
 | 标定采集 | //:calibrate_capture | [G305 与 PiPER 配对采集](#标定采集) |
 | 手眼标定 | //:hand_eye、//:calibrate | [离线点云标定](#离线手眼标定) |
 | 部署 | //deploy:armgs、//deploy:g305 | 完整包或仅相机 |
@@ -34,8 +37,12 @@ bazel run //:armgs -- --preview
 ## Jetson 部署
 
 ```sh
+npm --prefix web ci
+npm --prefix web run build
 bazel build --config=jetson //deploy:armgs
 ```
+
+**发布包不包含前端编译过程。** `//web:dist` 和 `//web:bridge` 只收集已有的 `web/dist/`，所以改动上位机或桥接后必须先执行 `npm run build`。缺少 `dist/bridge.mjs` 时打包会直接报错，不会生成没有桥接的发布包；全新克隆后也要先构建前端，再执行 Jetson 打包。
 
 将 bazel-bin/deploy/armgs-0.0.1-linux-aarch64.tar.gz 复制到目标机，解压到新目录：
 
@@ -48,7 +55,26 @@ bin/g305 --help
 bin/piper --help
 bin/calibrate --help
 bin/calibrate_capture --help
+bin/gs_capture --help
+bin/gs_orbit --help
+bin/gs_telemetry --help
 ```
+
+解压后 `share/web/` 是上位机静态资源，`share/bridge.mjs` 是已打包好依赖的桥接脚本。目标机上用任意静态服务器把 `share/web/` 托管在**站点根**，例如：
+
+```sh
+printf ".js:application/javascript\n.wasm:application/wasm\n.css:text/css\n" > httpd.conf
+busybox httpd -p 8080 -c "$PWD/httpd.conf" -h "$PWD/share/web"
+```
+
+然后浏览器打开 `http://设备地址:8080/`。桥接在另一个终端启动，只需要 Node.js 22，不需要安装 npm 依赖：
+
+```sh
+node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
+  --capture "$PWD/bin/gs_telemetry" --can can0 --host 0.0.0.0
+```
+
+在页面顶部填入 `ws://设备地址:8765` 后连接。桥接没有认证和加密，暴露到局域网时只能在可信网络使用。`file://` 直接打开无效，必须通过 HTTP 访问。
 
 本机包使用 `bazel build --config=release //deploy:armgs`。bazel-bin 指向最近构建配置，切换配置前复制所需发布包。包中保留 bin、lib、shared 和许可文件的相对路径。
 
@@ -67,9 +93,9 @@ bazel build --config=jetson --repo_env=ARMGS_ORBBEC_ARM64=/absolute/sdk-arm //de
 
 ## PiPER 反馈
 
-使用 [piper-sdk-rs](https://github.com/vivym/piper-sdk-rs/tree/d36b849) 的 SocketCAN 后端。程序只提供查询入口，连接过程由上游 SDK 处理，没有实现使能或运动命令。
+使用 [piper-sdk-rs](https://github.com/vivym/piper-sdk-rs/tree/d36b849) 的 SocketCAN 后端。只有 gs_orbit 的 --execute 模式发送运动指令，程序不切换使能状态。
 
-读取必须走 SDK 的 driver 层。client 层在机械臂已使能或由示教按钮保持时会将连接判定为 maintenance，并在连接析构时发送 `disable_all`，一次性读取也会让机械臂失能下坠。当前实现只读反馈帧，进程退出不发送任何控制帧。
+读取必须走 SDK 的 driver 层。client 层在机械臂已使能或由示教按钮保持时会将连接判定为 maintenance，并在连接析构时发送 `disable_all`，一次性读取也会让机械臂失能下坠。只读工具和运动工具均使用 driver 层，退出时不发送失能命令。
 
 已配置好 CAN 接口且连接设备时可执行：
 
@@ -95,6 +121,87 @@ bazel-bin/calibrate_capture --output captures/statue --3dgs datasets/statue-v2 -
 ```
 
 默认标定文件为 `captures/calib/handeye.json`。导出采用 Nerfstudio 格式：`images/*.ppm` 为无损 RGB，`transforms.json` 包含逐帧针孔内参和相机到机械臂基座的位姿（米，OpenGL 相机轴）。不做畸变校正，深度和时间戳保留在原始目录。未生成 COLMAP 稀疏模型或初始点云。
+
+## 鼠标点选扫描目标
+
+使用自带的 [Web 上位机](web/README.md) 点选目标。上位机直接复用 Lichtblick 的 3D 渲染与消息管线源码，作为 `third_party/lichtblick` 子模块引入，不需要安装 Lichtblick 本体或扩展。开发机需要 Node.js 22。以下命令从仓库根目录执行。
+
+```sh
+git submodule update --init third_party/lichtblick
+bazel build //:gs_telemetry //:gs_orbit
+npm --prefix web ci
+npm --prefix web run build
+npm --prefix web start -- --calibration ../captures/calib/handeye.json --can can0
+```
+
+用静态服务器托管 `web/dist/`（开发时可用 `npm --prefix web run dev` 访问 `http://127.0.0.1:8090`），在顶部填入桥接地址 `ws://127.0.0.1:8765` 后连接。桥接默认只监听本机，远程使用见 [Web 调试说明](web/README.md)；也可加 `--host 0.0.0.0` 直接连 `ws://设备地址:8765`。保持机械臂和物体静止，首个有效点击冻结对应画面。可在启动参数中追加 `--record pick.mcap`，直接用上位机回放。
+
+- **顶面 + 桌面估算中心**。先点物体顶面中心，再点同一水平支撑面上的空白处。取顶面点的基座 X、Y，Z 取两点高度平均值。适合直立且顶面中心位于物体中心正上方的物体。
+- **直接使用表面点**。单击即以表面位置作为扫描目标。此时应核对场景中的物体包围球是否仍覆盖整个物体。
+- 右键重新点选，Esc 取消。深度缺失或邻域深度不稳定时请换点。工具采用针孔模型和 5×5 邻域的有效深度中位数，使用腕部标定和实测末端位姿换算基座坐标。
+
+确认窗口中的米制坐标后点击“下载 target.json”，将下载文件放在仓库根目录，停止桥接以释放相机。用 `--target` 替代 `--center`，两者互斥。更换标定、物体或基座位置后应重新点选。下面只预览轨迹。
+
+```sh
+bazel-bin/gs_orbit --calibration captures/calib/handeye.json \
+  --target target.json --radius 0.25 --start -30 --sweep 60 \
+  --elevation 25 --layer 40 --count 13 > orbit.csv
+```
+
+## 环绕扫描
+
+`gs_orbit` 规划单层圆弧或多层半球轨迹，使用腕部手眼标定将相机目标换算为 PiPER 末端目标。下面的数值仅用于离线预览，不连接设备。
+
+```sh
+bazel build //:gs_orbit
+bazel-bin/gs_orbit --calibration captures/calib/handeye.json \
+  --center 0.35 0 0.10 --radius 0.25 --start -30 --sweep 60 \
+  --elevation 25 --layer 40 --layer 55 --count 13 > orbit.csv
+```
+
+- `--center` 是物体中心在基座系中的 XYZ（米），也可使用上节的点选结果。`--radius` 是光心到物体中心的距离（米）。方位角从 +X 向 +Y 增加，仰角从水平面向上增加。`--roll` 可绕光轴旋转，默认 0。角度输入均为度。
+- `--sweep` 可为负。圆弧包含两端，±360° 均匀取样且不重复起点。拍摄点至少相隔 3°。`capture=1` 表示拍摄点，其余为插值点。CSV 为末端位置（米）和 RPY（弧度）。检查退出码，遇到欧拉角跳变或接近万向锁时预览仍输出 CSV，但返回失败。可调整起始角、滚转角或分段。
+- `--elevation` 给出首层，重复 `--layer` 添加仰角递增的层，范围为 0° 到小于 90°，层间至少 3°。每层拍摄 `--count` 张。上例共 39 张，相邻层反向扫描，沿同一方位角上升，过渡点不拍摄。
+
+### 逆运动学与碰撞预检
+
+不带 `--scene` 时仅预览几何路径。复制 [场景样例](examples/scene.json) 并按实测值修改，在预览命令中加入 `--scene scene.json`。程序对全程求逆解，检查关节限位和碰撞，通过后 CSV 增加六列关节角（弧度）。失败时报告首个失败点并退出，不会自动绕障。**执行模式必须提供场景文件。**
+
+| 字段 | 含义 |
+| --- | --- |
+| seed_rad | 首个目标附近的六轴初值 J1–J6，弧度。数值逆解可能因初值不合适而失败 |
+| table_z_m | 基座系中水平桌面的 Z，米。固定底座不检查桌面 |
+| clearance_m | 各碰撞体之间额外保留的间距，米 |
+| radii_m | 底座、大臂、小臂、腕部、末端到相机光心这五段的包络半径，米。样例值仅演示格式，需覆盖实际安装件 |
+| object_radius_m | 以 `--center` 为中心包围扫描物体的球半径，米 |
+| spheres_m | 额外障碍球列表，每项为基座系下的 [x, y, z, 半径]，米。没有时填 [] |
+
+采用 [AgileX piper_sdk 0.6.2](https://pypi.org/project/piper-sdk/0.6.2/) 默认带偏移的改进 DH 参数和仓库所用 piper-sdk-rs 仿真 URDF 关节限位。阻尼最小二乘求解沿用上一点关节角。预检按末端直线和四元数插值，每 3 mm 或 0.01 rad 以内采样，并在关节空间加密至单轴步长不超过 0.01 rad。检查非相邻胶囊体自碰撞及环境碰撞。执行时读取关节反馈，检查实测碰撞和到位关节偏差（每轴 0.035 rad 以内）。
+
+**实机尚未验证。** 核对本机型号、关节零偏、限位和工具坐标系。采样可能遗漏点间碰撞，胶囊体不包含未建模的线缆或夹具，MoveL 控制器实际选解及插值也可能有差异。需独立验证整条路径，包含从当前位置到首点的移动。
+
+- 实机执行需要已使能、已设定低速的 CAN MoveL 模式。加 `--setup-mode [PERCENT]` 可由程序请求 CAN 控制并设定速度百分比（默认 10）；不加时程序不改变速度。确保没有其他控制器同时发指令，并准备独立急停。
+- 确认路径后将机械臂定位到首行位姿，使用相同参数并追加 `--execute --can can0 --output captures/orbit01`，去掉 CSV 重定向。执行时重新计算轨迹，不读取修改后的 CSV。起点容差 2 mm 和 0.015 rad。首帧保存成功后开始逐点移动，拍摄时记录实测位姿，输出格式同下节。
+- 没有预先就位时加 `--goto-start`：程序从当前位姿分段直线移动到首点，每步不超过 1.5 cm 和 0.06 rad。首点靠近关节限位、直线接近不可行时改用 `--goto-start-joint`，先切 MoveJ 分步到首点，再切回 MoveL 并做一次到位修正。
+- `--state [CAN]` 打印控制模式、机器人状态、运动状态和当前位姿、关节角，用于排查无法下发指令的原因；`--resume [CAN]` 清除急停或控制器故障，两者都不运动。
+- 反馈过期、状态异常、单点超过 15 秒或 Ctrl-C 时停止下发后续目标。已发送的运动可能继续，程序退出不失能，Ctrl-C 不能替代急停。
+
+## 3DGS 自动采集
+
+先完成腕部 G305 的手眼标定。将相机移到第一个视角，再启动采集。输出目录必须是新目录。
+
+```sh
+bazel build --config=release //:gs_capture
+bazel-bin/gs_capture --can can0 --calibration captures/calib/handeye.json \
+  --output captures/scene01 --count 60
+```
+
+程序只读 PiPER 反馈。通过示教或独立控制器移动机械臂，每到一个新视角保持静止，看到 `Saved` 再移动。首个稳定视角也计数。达到指定数量后退出，等待期间可按 Ctrl-C 结束采集，采集程序无法停止外部运动。
+
+- 末端位姿采样在 0.5 秒内相对起点变化不超过 0.5 mm 和 0.002 rad 时触发。拍摄前后复核，检测到移动就重新等待。相机和机械臂没有硬件同步。
+- 与任一已保存相机位姿同时相距不超过 1 cm、转角不超过 0.035 rad 时跳过。
+- 每个视角在 `session_001/NNN/` 保存彩色 PPM、深度 PGM、相机参数和末端位姿。每次保存后更新根目录 `transforms.json`，包含相对彩色图路径、逐帧内参和 OpenGL 相机到机械臂基座的矩阵（米）。矩阵由末端位姿乘腕部标定，再翻转相机 Y、Z 轴得到。
+- 使用针孔近似，未做畸变校正。训练端需支持逐帧内参和 PPM。只接受 COLMAP 数据的训练器需要另行转换。
 
 ## 标定采集
 

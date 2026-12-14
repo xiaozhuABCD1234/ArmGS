@@ -1,0 +1,77 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "experimentalDecorators": true,
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "es2022",
+      "webworker"
+    ],
+    "types": [
+      "node"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@lichtblick/suite-base/*": [
+        "../third_party/lichtblick/packages/suite-base/src/*"
+      ],
+      "@lichtblick/suite": [
+        "../third_party/lichtblick/packages/suite/src/index.ts"
+      ],
+      "@lichtblick/suite/*": [
+        "../third_party/lichtblick/packages/suite/src/*"
+      ],
+      "@lichtblick/hooks": [
+        "../third_party/lichtblick/packages/hooks/src/index.ts"
+      ],
+      "@lichtblick/hooks/*": [
+        "../third_party/lichtblick/packages/hooks/*"
+      ],
+      "@lichtblick/log": [
+        "../third_party/lichtblick/packages/log/src/index.ts"
+      ],
+      "@lichtblick/message-path": [
+        "../third_party/lichtblick/packages/message-path/src/index.ts"
+      ],
+      "@lichtblick/message-path/*": [
+        "../third_party/lichtblick/packages/message-path/*"
+      ],
+      "@lichtblick/mcap-support": [
+        "../third_party/lichtblick/packages/mcap-support/src/index.ts"
+      ],
+      "@lichtblick/mcap-support/*": [
+        "../third_party/lichtblick/packages/mcap-support/*"
+      ],
+      "@lichtblick/den/*": [
+        "../third_party/lichtblick/packages/den/*"
+      ],
+      "@lichtblick/theme": [
+        "../third_party/lichtblick/packages/theme/src/index.ts"
+      ],
+      "@lichtblick/comlink-transfer-handlers": [
+        "../third_party/lichtblick/packages/comlink-transfer-handlers/src/index.ts"
+      ]
+    },
+    "useUnknownInCatchVariables": false,
+    "noUncheckedIndexedAccess": false,
+    "typeRoots": [
+      "./node_modules/@types",
+      "../third_party/lichtblick/packages/@types"
+    ]
+  },
+  "include": [
+    "src",
+    "build.mjs",
+    "../third_party/lichtblick/packages/@types/*/index.d.ts",
+    "../third_party/lichtblick/packages/suite-base/src/typings/*.d.ts"
+  ]
+}
