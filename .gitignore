@@ -5,6 +5,7 @@
 /datasets/
 /.vscode/
 /work/
+/.venv/
 /bazel-*
 
 /web/node_modules/
