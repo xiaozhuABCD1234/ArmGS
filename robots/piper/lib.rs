@@ -8,8 +8,13 @@
 // The driver layer never sends control frames on drop.
 use piper_sdk::driver::{ConnectionTarget, Piper, PiperBuilder, heartbeat};
 use piper_sdk::protocol::control::{EndPoseControl1, EndPoseControl2, EndPoseControl3};
+use piper_sdk::protocol::{
+    ControlModeCommand, ControlModeCommandFrame, EmergencyStopAction, EmergencyStopCommand,
+    InstallPosition, JointControl12, JointControl34, JointControl56, MitMode, MoveMode,
+    MotorEnableCommand, TeachCommand, TrajectoryCommand,
+};
 use std::ffi::{CStr, c_char};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_FEEDBACK_AGE_US: u64 = 50_000;
@@ -164,7 +169,9 @@ fn motion_state(driver: &Piper) -> Option<(Pose, u8)> {
     let fresh = |t: u64| t != 0 && now.abs_diff(t) <= MAX_FEEDBACK_AGE_US;
     if s.control_mode != 1
         || s.move_mode != 2
-        || s.teach_status != 0
+        // EndRecord (2) means drag teaching is finished; only an open recording
+        // (1) or a running teach trajectory (3..7) blocks CAN motion.
+        || (s.teach_status != 0 && s.teach_status != 2)
         || s.robot_status != 0
         || s.fault_angle_limit_mask != 0
         || s.fault_comm_error_mask != 0
@@ -250,6 +257,175 @@ pub unsafe extern "C" fn armgs_motion_joints(handle: *mut Piper, out: *mut [f64;
             return None;
         }
         *unsafe { out.as_mut() }? = state.joint_pos;
+        Some(0)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// Handle must be live and out writable for nine i32 values.
+///
+/// Raw control flags, for diagnosing why `armgs_motion_state` refuses to move.
+/// `out` holds control_mode, move_mode, teach_status, robot_status,
+/// fault_angle_limit_mask, fault_comm_error_mask, confirmed enable mask (-1 when
+/// no complete frame has arrived), motion_status and is_enabled.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn armgs_motion_flags(handle: *mut Piper, out: *mut [i32; 9]) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let driver = unsafe { handle.as_ref() }?;
+        let state = driver.get_robot_control();
+        let values = unsafe { out.as_mut() }?;
+        values[0] = state.control_mode as i32;
+        values[1] = state.move_mode as i32;
+        values[2] = state.teach_status as i32;
+        values[3] = state.robot_status as i32;
+        values[4] = state.fault_angle_limit_mask as i32;
+        values[5] = state.fault_comm_error_mask as i32;
+        values[6] = state.confirmed_driver_enabled_mask.map(i32::from).unwrap_or(-1);
+        values[7] = state.motion_status as i32;
+        values[8] = i32::from(state.is_enabled);
+        Some(0)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// Handle must be live.
+///
+/// Ask the controller to accept CAN commands in MoveL mode at the given speed
+/// percentage. The arm keeps its pose; nothing moves until a MoveL arrives.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn armgs_set_mode(handle: *mut Piper, speed_percent: u32) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let driver = unsafe { handle.as_ref() }?;
+        // 1. Enable all six axes and wait for the confirmed feedback mask.
+        driver
+            .send_reliable_package_confirmed(
+                [MotorEnableCommand::enable_all().to_frame()],
+                Duration::from_millis(200),
+            )
+            .ok()?;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            if driver.get_robot_control().confirmed_driver_enabled_mask == Some(0b11_1111) {
+                break;
+            }
+            if Instant::now() > deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // 2. Leave drag teach: the controller keeps control_mode=Teach and
+        // ignores the mode switch while a teach recording is open.
+        let end_teach = EmergencyStopCommand {
+            emergency_stop: EmergencyStopAction::Invalid,
+            trajectory_command: TrajectoryCommand::Closed,
+            teach_command: TeachCommand::EndRecord,
+            trajectory_index: 0,
+            name_index: 0,
+            crc16: 0,
+        }
+        .to_frame();
+        driver
+            .send_reliable_package_confirmed([end_teach], Duration::from_millis(200))
+            .ok()?;
+        std::thread::sleep(Duration::from_millis(300));
+        let frame = ControlModeCommandFrame::new(
+            ControlModeCommand::CanControl,
+            MoveMode::MoveL,
+            speed_percent.min(100) as u8,
+            MitMode::PositionVelocity,
+            0,
+            InstallPosition::Invalid,
+        )
+        .to_frame();
+        driver
+            .send_reliable_package_confirmed([frame], Duration::from_millis(200))
+            .ok()?;
+        Some(0)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// Handle must be live; q points to six joint angles in radians.
+///
+/// Joint-space target (controller must be in MoveJ mode).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn armgs_move_joint(handle: *mut Piper, q: *const [f64; 6]) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let driver = unsafe { handle.as_ref() }?;
+        let v = unsafe { q.as_ref() }?;
+        if !v.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        let frames = [
+            JointControl12::new(v[0].to_degrees(), v[1].to_degrees()).to_frame(),
+            JointControl34::new(v[2].to_degrees(), v[3].to_degrees()).to_frame(),
+            JointControl56::new(v[4].to_degrees(), v[5].to_degrees()).to_frame(),
+        ];
+        driver
+            .send_reliable_package_confirmed(frames, Duration::from_millis(100))
+            .ok()?;
+        Some(0)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// Handle must be live.
+///
+/// Switch between MoveJ (1) and MoveL (2) without touching the speed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn armgs_set_move_mode(handle: *mut Piper, mode: u32) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let driver = unsafe { handle.as_ref() }?;
+        let move_mode = match mode {
+            1 => MoveMode::MoveJ,
+            2 => MoveMode::MoveL,
+            _ => return None,
+        };
+        let frame = ControlModeCommandFrame::new(
+            ControlModeCommand::CanControl,
+            move_mode,
+            10,
+            MitMode::PositionVelocity,
+            0,
+            InstallPosition::Invalid,
+        )
+        .to_frame();
+        driver
+            .send_reliable_package_confirmed([frame], Duration::from_millis(200))
+            .ok()?;
+        Some(0)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// Handle must be live.
+///
+/// Clear an emergency stop or a controller fault.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn armgs_resume(handle: *mut Piper) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let driver = unsafe { handle.as_ref() }?;
+        driver
+            .send_reliable_package_confirmed(
+                [EmergencyStopCommand::resume().to_frame()],
+                Duration::from_millis(200),
+            )
+            .ok()?;
         Some(0)
     }))
     .ok()

@@ -1,4 +1,5 @@
 #include "armgs/orbit.hpp"
+#include <cmath>
 #include <numbers>
 
 namespace armgs {
@@ -18,8 +19,9 @@ void check_path(const std::vector<OrbitPoint> &points) {
         auto &prev = points[i - 1].target;
         if ((base_from_ee(p).translation() - base_from_ee(prev).translation()).norm() > 0.020)
             throw std::invalid_argument("translation step too large");
+        // Whole turns are the same rotation, so compare wrapped differences.
         for (int j = 3; j < 6; ++j)
-            if (std::abs(p.values[j] - prev.values[j]) > 0.12)
+            if (std::abs(std::remainder(p.values[j] - prev.values[j], 2 * std::numbers::pi)) > 0.12)
                 throw std::invalid_argument("Euler discontinuity, split arc or adjust roll");
     }
 }

@@ -23,5 +23,13 @@ extern "C" void armgs_motion_close(Motion *motion);
 // Returns 0 when arrived, 1 while moving, negative on fault.
 extern "C" int armgs_motion_state(Motion *motion, Pose *out);
 extern "C" int armgs_motion_joints(Motion *motion, double *out);
+// Nine raw control flags for diagnosis; see lib.rs for the order.
+extern "C" int armgs_motion_flags(Motion *motion, int *out);
+// Ask for CAN control in MoveL mode at speed_percent (0-100).
+extern "C" int armgs_set_mode(Motion *motion, int speed_percent);
+// Joint target in radians; controller must be in MoveJ mode.
+extern "C" int armgs_move_joint(Motion *motion, const double *joints);
+extern "C" int armgs_set_move_mode(Motion *motion, int mode);
+extern "C" int armgs_resume(Motion *motion);
 extern "C" int armgs_move_linear(Motion *motion, const Pose *target);
 }
