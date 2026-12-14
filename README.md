@@ -218,23 +218,36 @@ bazel-bin/gs_orbit --calibration captures/calib/handeye.json \
 
 **最终采用的目标与场景**：`~/Projects/real_target2.json`（同 [examples/target_dm_nx_doll.json](examples/target_dm_nx_doll.json)，`center_m.z` 由 0.1204 调到 0.17，`note` 说明原因）与 `~/Projects/scene_real2.json`（同 [examples/scene_dm_nx_doll.json](examples/scene_dm_nx_doll.json)，`object_radius_m=0.06`，观察位种子）。首轮使用 `~/Projects/real_target.json` 与 `~/Projects/scene_dm_nx.json`（`object_radius_m=0.05`）。
 
-**启动命令**（部署目录 `~/Projects/armgs-web`；静态站点 8080，桥接 8765）
+**从上位机执行（与 MuJoCo 同一套 UI）**
+
+真机桥接现在实现与 `armgs_sim` 相同的 REST + Foxglove WS 协议，「轨迹测试」面板无需区分后端：
+
+1. 浏览器打开 `http://<设备地址>:8080/` 或 `http://<设备地址>:8765/`（桥接同时服务两个端口；WS 默认 8765）。
+2. 「扫描目标」点选目标 → 点「用于轨迹测试（带入并规划）」；面板自动切到「轨迹测试」，按当前参数规划，3D 显示轨迹点（拍摄点绿色、过渡点琥珀色）。
+3. 若请求的半径/仰角不可达，后端依次尝试若干半径/仰角组合，成功后把生效参数写回表单并在提示中说明；中心、张数、扫掠角不变。参数本身非法时直接报错。
+4. 检查轨迹与现场后点「开始执行」；可暂停/继续/停止；结束后显示已拍缩略图、残差与数据集目录；「回零」回观察位（直连不安全时经收拢位）、「手动摆位」仅空闲可用。
+5. 真机执行时 G305 由 `gs_orbit` 独占，桥接暂停 `gs_telemetry`：执行期间相机画面更新为最近保存的视角、点云暂停更新，3D 机械臂仍随关节与轨迹更新；结束后自动恢复实时相机与点云。暂停在下一个安全点生效。`--auto-start` 会检查当前关节/笛卡尔路径，不安全时会提示先回零。
+
+**启动命令**（部署目录 `~/Projects/armgs-web`；桥接在 8765 提供 WS/REST/静态站点，并在 8080 再提供一份静态/API，沿用原地址；不再需要 busybox httpd）
 
 ```sh
 cd ~/Projects/armgs-web
-printf ".js:application/javascript\n.wasm:application/wasm\n.css:text/css\n" > httpd.conf
-busybox httpd -p 8080 -c "$PWD/httpd.conf" -h "$PWD/share/web"
-
 node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
   --capture "$PWD/bin/gs_telemetry" --can can1 \
   --joints "$PWD/bin/piper" --urdf "$PWD/share/piper.urdf" \
-  --mesh-base "http://<设备地址>:8080/model/agx_arm_urdf/" \
-  --fps 4 --camera-fps 15 --host 0.0.0.0
+  --mesh-base "http://<设备地址>:8765/model/agx_arm_urdf/" \
+  --fps 4 --camera-fps 15 --host 0.0.0.0 --port 8765 \
+  --scene "$PWD/share/scene_dm_nx_doll.json" \
+  --plan-defaults "$PWD/share/plan_defaults_real.json" \
+  --orbit "$PWD/bin/gs_orbit" --captures-dir /home/dev/captures --speed 10 \
+  --web-dir "$PWD/share/web" --http-port 8080
 ```
 
-URDF 里的 `package://agx_arm_description/agx_arm_urdf/` 由 `--mesh-base` 指向静态服务器，因此要把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`。`share/bridge.mjs` 是 `npm run build` 的打包产物；设备上还需有带 `--joints` 的 `bin/piper` 和带 `--fps` 的 `bin/gs_telemetry`。
+URDF 里的 `package://agx_arm_description/agx_arm_urdf/` 由 `--mesh-base` 指向静态服务器，因此要把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`；桥接同时服务 `/model/*`。`share/bridge.mjs` 是 `npm run build` 的打包产物；设备上还需 `bin/gs_orbit`（带 `--auto-start`/`--home`/`--jog` 与暂停信号）、`bin/piper`（`--joints`）和 `bin/gs_telemetry`（`--fps`）。真机默认规划参数放在 `examples/plan_defaults_real.json`（部署到 `share/plan_defaults_real.json`），场景文件 `examples/scene_dm_nx_doll.json`（部署到 `share/scene_dm_nx_doll.json`）。
 
-**实机执行步骤**（2026-12-15 已执行；保留可复现命令）
+不改 UI 也可继续用 `--no-camera` 手动模式跑 `gs_orbit --execute`（见下），但它不再是上位机执行的必要条件。
+
+**命令行执行（备用/脚本化；2026-12-15 已执行）**
 
 1. 停掉完整桥接，确认 `gs_telemetry` 已退出，把相机释放给 `gs_orbit`；两者不能同时打开 G305。
 2. 若希望执行时 3D 仍随关节运动，另起只发布关节/URDF 的桥接（`--no-camera`，不占相机）：

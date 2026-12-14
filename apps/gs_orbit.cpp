@@ -1,5 +1,6 @@
 #include "armgs/camera/g305.hpp"
 #include "armgs/kinematics.hpp"
+#include <algorithm>
 #include <cmath>
 #include <csignal>
 #include <fstream>
@@ -16,6 +17,31 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 volatile std::sig_atomic_t cancelled = 0;
 void cancel(int) { cancelled = 1; }
+volatile std::sig_atomic_t paused = 0;
+void pause(int) { paused = 1; }
+void resume(int) { paused = 0; }
+
+// Mirrors the URDF joint limits used by src/kinematics.cpp. Real feedback at
+// the folded/stowed pose can sit a few hundredths of a radian outside a limit
+// (for example J2=-0.042 and J3=0.040 while both limits are 0), so collision
+// checking clamps the measured start pose within a small tolerance instead of
+// rejecting the entire start state. Targets are still checked strictly.
+const Joints joint_lower{-2.618, 0, -2.967, -1.745, -1.22, -2.0944};
+const Joints joint_upper{2.168, 3.14, 0, 1.745, 1.22, 2.0944};
+constexpr double joint_limit_excess = 0.10;
+
+Joints checked_start(const Joints &q) {
+    if (!q.allFinite())
+        throw std::runtime_error("current joint feedback is not finite");
+    Joints clamped = q;
+    for (int i = 0; i < 6; ++i) {
+        if (q[i] < joint_lower[i] - joint_limit_excess ||
+            q[i] > joint_upper[i] + joint_limit_excess)
+            throw std::runtime_error("current joints outside URDF limits");
+        clamped[i] = std::clamp(q[i], joint_lower[i], joint_upper[i]);
+    }
+    return clamped;
+}
 
 // Shift every rpy angle by whole turns so it is numerically closest to the
 // measured pose. Same rotation, but the driver guard and the controller see a
@@ -137,13 +163,141 @@ void joint_approach(Motion *driver, const Joints &goal) {
     }
 }
 
+enum class Collision { none, self, table, obstacle };
+
+// check_collision reports capsule hits as runtime_error strings; argument and
+// scene errors stay invalid_argument and propagate unchanged.
+Collision collision_kind(const Joints &q, const hand_eye::Pose &wrist, const Scene &scene,
+                         std::string &message) {
+    try {
+        check_collision(q, wrist, scene);
+        return Collision::none;
+    } catch (const std::invalid_argument &) {
+        throw;
+    } catch (const std::runtime_error &e) {
+        message = e.what();
+        if (message.rfind("self collision:", 0) == 0)
+            return Collision::self;
+        if (message.rfind("table collision:", 0) == 0)
+            return Collision::table;
+        if (message.rfind("obstacle collision:", 0) == 0)
+            return Collision::obstacle;
+        throw;
+    }
+}
+
+struct JointPath {
+    bool safe = false;
+    bool tolerated_self = false;
+    std::string reason;
+};
+
+// Joint interpolation sampled at <= 0.01 rad per step. Table and obstacle hits
+// always reject; self collisions are tolerated only when the start pose already
+// reports one under the conservative capsule model (for example the folded pose
+// while unfolding), because the model over-approximates near the stowed joints.
+JointPath check_joint_path(const Joints &start, const Joints &goal, const hand_eye::Pose &wrist,
+                           const Scene &scene) {
+    JointPath result;
+    std::string message;
+    const Collision first = collision_kind(start, wrist, scene, message);
+    if (first == Collision::table || first == Collision::obstacle) {
+        result.reason = message;
+        return result;
+    }
+    const bool tolerate_self = first == Collision::self;
+    const double delta = (goal - start).cwiseAbs().maxCoeff();
+    const int steps = std::max(1, int(std::ceil(delta / 0.01)));
+    for (int k = 1; k <= steps; ++k) {
+        const Joints q = start + (goal - start) * (double(k) / steps);
+        const Collision c = collision_kind(q, wrist, scene, message);
+        if (c == Collision::none || (c == Collision::self && tolerate_self))
+            continue;
+        result.reason = message;
+        return result;
+    }
+    result.safe = true;
+    result.tolerated_self = tolerate_self;
+    return result;
+}
+
+struct CartesianPath {
+    bool safe = false;
+    std::string reason;
+};
+
+// Straight-line approach geometry identical to approach(): at most 1.5 cm and
+// 0.06 rad per step, with inverse_pose from the previous joint solution and a
+// capsule check at every sample. Any collision rejects the Cartesian fallback.
+CartesianPath check_cartesian_path(const Pose &start_pose, const Joints &start_joints,
+                                   const Pose &goal_pose, const hand_eye::Pose &wrist,
+                                   const Scene &scene) {
+    CartesianPath result;
+    std::string message;
+    const hand_eye::Pose a = base_from_ee(start_pose), b = base_from_ee(goal_pose);
+    const double distance = (b.translation() - a.translation()).norm();
+    const double angle = Eigen::AngleAxisd(a.linear().transpose() * b.linear()).angle();
+    const int steps = std::max(1, int(std::ceil(std::max(distance / 0.015, angle / 0.06))));
+    try {
+        if (collision_kind(start_joints, wrist, scene, message) != Collision::none) {
+            result.reason = message;
+            return result;
+        }
+        const Eigen::Quaterniond from(a.linear()), to(b.linear());
+        Joints seed = start_joints;
+        for (int k = 1; k <= steps; ++k) {
+            const double t = double(k) / steps;
+            hand_eye::Pose pose = hand_eye::Pose::Identity();
+            pose.translation() = (1 - t) * a.translation() + t * b.translation();
+            pose.linear() = from.slerp(t, to).toRotationMatrix();
+            const Joints q = inverse_pose(pose, seed);
+            if (collision_kind(q, wrist, scene, message) != Collision::none) {
+                result.reason = message;
+                return result;
+            }
+            seed = q;
+        }
+    } catch (const std::exception &e) {
+        result.reason = e.what();
+        return result;
+    }
+    result.safe = true;
+    return result;
+}
+
+// Switch to MoveJ, drive to the first planned waypoint, then restore MoveL and
+// make a small Cartesian correction if the controller stopped near the target.
+void joint_start_to_first(Motion *driver, const std::vector<OrbitPoint> &path,
+                          const std::vector<Joints> &planned) {
+    if (armgs_set_move_mode(driver, 1))
+        throw std::runtime_error("cannot switch to MoveJ");
+    std::this_thread::sleep_for(300ms);
+    joint_approach(driver, planned.front());
+    if (armgs_set_move_mode(driver, 2))
+        throw std::runtime_error("cannot switch back to MoveL");
+    std::this_thread::sleep_for(300ms);
+    Pose current{};
+    if (armgs_motion_state(driver, &current) != 0)
+        throw std::runtime_error("controller is not idle after the joint approach");
+    if (!close_to(current, path.front().target)) {
+        const Pose command = continuous(path.front().target, current);
+        if (armgs_move_linear(driver, &command))
+            throw std::runtime_error("start correction MoveL rejected");
+        wait_arrival(driver, command, 20s);
+    }
+}
+
 void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &calibration,
              const std::string &can, const std::string &output, const Scene &scene,
              const std::vector<Joints> &planned, bool approach_start, bool switch_mode,
-             int speed_percent, bool joint_start) {
+             int speed_percent, bool joint_start, bool auto_start) {
     check_path(path);
+    cancelled = 0;
+    paused = 0;
     std::signal(SIGINT, cancel);
     std::signal(SIGTERM, cancel);
+    std::signal(SIGUSR1, pause);
+    std::signal(SIGUSR2, resume);
     std::unique_ptr<Motion, decltype(&armgs_motion_close)> driver(armgs_motion_open(can.c_str()),
                                                                   armgs_motion_close);
     if (!driver)
@@ -164,30 +318,43 @@ void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &c
         throw std::runtime_error(
             "require enabled, idle CAN MoveL at the first pose with fresh feedback");
     if (!close_to(actual, path.front().target)) {
-        if (!approach_start)
-            throw std::runtime_error(
-                "require enabled, idle CAN MoveL at first pose with fresh feedback");
-        if (!joint_start && status != 0)
-            throw std::runtime_error("require idle CAN MoveL before the Cartesian approach");
-        if (joint_start) {
-            if (armgs_set_move_mode(driver.get(), 1))
-                throw std::runtime_error("cannot switch to MoveJ");
-            std::this_thread::sleep_for(300ms);
-            joint_approach(driver.get(), planned.front());
-            if (armgs_set_move_mode(driver.get(), 2))
-                throw std::runtime_error("cannot switch back to MoveL");
-            std::this_thread::sleep_for(300ms);
-            Pose current{};
-            if (armgs_motion_state(driver.get(), &current) != 0)
-                throw std::runtime_error("controller is not idle after the joint approach");
-            if (!close_to(current, path.front().target)) {
-                const Pose command = continuous(path.front().target, current);
-                if (armgs_move_linear(driver.get(), &command))
-                    throw std::runtime_error("start correction MoveL rejected");
-                wait_arrival(driver.get(), command, 20s);
+        if (auto_start) {
+            if (status != 0)
+                throw std::runtime_error("require enabled, idle CAN MoveL before auto start");
+            Joints start_joints{};
+            if (armgs_motion_joints(driver.get(), start_joints.data()) != 0)
+                throw std::runtime_error("missing joint feedback before auto start");
+            try {
+                start_joints = checked_start(start_joints);
+            } catch (const std::exception &e) {
+                throw std::runtime_error(std::string("auto start failed: ") + e.what() +
+                                         "; home first");
+            }
+            const auto wrist = calibration.camera_to_parent;
+            const JointPath joint =
+                check_joint_path(start_joints, planned.front(), wrist, scene);
+            if (joint.safe) {
+                std::cout << "Auto start: joint approach" << std::endl;
+                joint_start_to_first(driver.get(), path, planned);
+            } else {
+                const CartesianPath cartesian = check_cartesian_path(
+                    actual, start_joints, path.front().target, wrist, scene);
+                if (!cartesian.safe)
+                    throw std::runtime_error("auto start failed: joint: " + joint.reason +
+                                             "; cartesian: " + cartesian.reason + "; home first");
+                std::cout << "Auto start: Cartesian approach" << std::endl;
+                approach(driver.get(), path.front().target);
             }
         } else {
-            approach(driver.get(), path.front().target);
+            if (!approach_start)
+                throw std::runtime_error(
+                    "require enabled, idle CAN MoveL at first pose with fresh feedback");
+            if (!joint_start && status != 0)
+                throw std::runtime_error("require idle CAN MoveL before the Cartesian approach");
+            if (joint_start)
+                joint_start_to_first(driver.get(), path, planned);
+            else
+                approach(driver.get(), path.front().target);
         }
         if (armgs_motion_state(driver.get(), &actual) != 0 ||
             !close_to(actual, path.front().target))
@@ -207,7 +374,24 @@ void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &c
     Scan scan(output, calibration);
     G305 camera;
     size_t current = path.size();
+    auto wait_while_paused = [&] {
+        bool announced = false;
+        while (paused && !cancelled) {
+            if (!announced) {
+                const size_t shown = std::min(current + 1, path.size());
+                std::cout << "Paused at waypoint " << shown << "/" << path.size() << std::endl;
+                announced = true;
+            }
+            std::this_thread::sleep_for(100ms);
+        }
+        if (announced && !cancelled) {
+            deadline = Clock::now() + 15s;
+            const size_t shown = std::min(current + 1, path.size());
+            std::cout << "Resumed at waypoint " << shown << "/" << path.size() << std::endl;
+        }
+    };
     auto check = [&] {
+        wait_while_paused();
         if (cancelled || Clock::now() >= deadline)
             throw std::runtime_error("interrupted or timed out, no further commands");
     };
@@ -239,11 +423,216 @@ void execute(const std::vector<OrbitPoint> &path, const hand_eye::Calibration &c
         if (armgs_motion_state(driver.get(), &measured) != 0)
             throw std::runtime_error("require idle CAN MoveL before each move");
         const Pose command = continuous(target, measured);
+        // Another safe-point check right before issuing the target, so a pause
+        // requested while the pose was being read still blocks the MoveL.
+        check();
         if (armgs_move_linear(driver.get(), &command))
             throw std::runtime_error("MoveL rejected or transmission failed");
     };
     follow(path, scan, camera, read, move, tick);
     std::cout << "Saved " << scan.size() << " views" << std::endl;
+}
+
+struct SceneFile {
+    Scene scene;
+    Joints seed;
+};
+
+SceneFile load_scene_file(const std::string &path, const Eigen::Vector3d *object_center) {
+    std::ifstream in(path);
+    if (!in)
+        throw std::invalid_argument("cannot open scene");
+    auto j = nlohmann::json::parse(in);
+    auto array = [](const nlohmann::json &v, size_t n) {
+        if (!v.is_array() || v.size() != n)
+            throw std::invalid_argument("invalid scene array length");
+        return v.get<std::vector<double>>();
+    };
+    auto seed = array(j.at("seed_rad"), 6);
+    SceneFile result;
+    result.seed = Eigen::Map<const Joints>(seed.data());
+    result.scene.table = j.at("table_z_m").get<double>();
+    result.scene.clearance = j.at("clearance_m").get<double>();
+    auto radii = array(j.at("radii_m"), 5);
+    std::copy(radii.begin(), radii.end(), result.scene.radii.begin());
+    if (object_center)
+        result.scene.obstacles.push_back({*object_center, j.at("object_radius_m").get<double>()});
+    if (!j.at("spheres_m").is_array())
+        throw std::invalid_argument("expected spheres_m array");
+    for (auto &item : j.at("spheres_m")) {
+        auto v = array(item, 4);
+        result.scene.obstacles.push_back({{v[0], v[1], v[2]}, v[3]});
+    }
+    return result;
+}
+
+Joints read_joints(Motion *driver, const char *what) {
+    const auto deadline = Clock::now() + 2s;
+    Joints q{};
+    while (armgs_motion_joints(driver, q.data()) != 0) {
+        if (cancelled || Clock::now() >= deadline)
+            throw std::runtime_error(std::string("missing joint feedback ") + what);
+        std::this_thread::sleep_for(20ms);
+    }
+    return q;
+}
+
+void validate_joint_target(const Joints &q, const std::string &label) {
+    if (!q.allFinite())
+        throw std::invalid_argument(label + " must be finite");
+    try {
+        (void)forward(q);
+    } catch (const std::invalid_argument &e) {
+        if (std::string(e.what()).find("outside URDF limits") != std::string::npos)
+            throw std::invalid_argument(label + " outside URDF joint limits");
+        throw;
+    }
+}
+
+// Require an enabled, idle CAN MoveL controller; --setup-mode enables the axes
+// and selects CAN MoveL first, matching the orbit --execute behaviour.
+void ensure_motion_ready(Motion *driver, bool switch_mode, int speed_percent, const char *mode) {
+    Pose pose{};
+    if (switch_mode) {
+        if (armgs_set_mode(driver, speed_percent))
+            throw std::runtime_error("cannot switch to CAN control in MoveL mode");
+        std::this_thread::sleep_for(300ms);
+    }
+    auto deadline = Clock::now() + (switch_mode ? 8s : 2s);
+    int status;
+    do {
+        std::this_thread::sleep_for(20ms);
+        status = armgs_motion_state(driver, &pose);
+    } while (status < 0 && !cancelled && Clock::now() < deadline);
+    if (cancelled)
+        throw std::runtime_error(std::string("interrupted before ") + mode);
+    if (status < 0)
+        throw std::runtime_error(std::string("require enabled, idle CAN MoveL before ") + mode);
+    if (status != 0)
+        throw std::runtime_error(std::string("require idle CAN MoveL before ") + mode);
+}
+
+// Joint targets in <= 0.15 rad steps, waiting for idle and a small arrival
+// tolerance; robot_status (flags[3]) faults abort immediately.
+void move_joint_path(Motion *driver, const Joints &goal) {
+    Joints start{};
+    if (armgs_motion_joints(driver, start.data()) != 0)
+        throw std::runtime_error("missing joint feedback before MoveJ");
+    const double delta = (goal - start).cwiseAbs().maxCoeff();
+    const int steps = std::max(1, int(std::ceil(delta / 0.15)));
+    for (int k = 1; k <= steps; ++k) {
+        if (cancelled)
+            throw std::runtime_error("interrupted during MoveJ");
+        const Joints target = start + (goal - start) * (double(k) / steps);
+        if (armgs_move_joint(driver, target.data()) != 0)
+            throw std::runtime_error("MoveJ command rejected");
+        auto deadline = Clock::now() + 20s;
+        while (true) {
+            std::this_thread::sleep_for(50ms);
+            int flags[9]{};
+            Joints now{};
+            if (armgs_motion_flags(driver, flags) != 0 ||
+                armgs_motion_joints(driver, now.data()) != 0)
+                throw std::runtime_error("missing feedback during MoveJ");
+            if (flags[3] != 0)
+                throw std::runtime_error("PiPER reported robot_status " +
+                                         std::to_string(flags[3]));
+            if (flags[7] == 0 && (now - target).cwiseAbs().maxCoeff() < 0.03)
+                break;
+            if (cancelled || Clock::now() > deadline)
+                throw std::runtime_error("MoveJ target not reached, no further commands");
+        }
+    }
+}
+
+void run_joint_motion(Motion *driver, const std::vector<Joints> &goals) {
+    if (armgs_set_move_mode(driver, 1))
+        throw std::runtime_error("cannot switch to MoveJ");
+    std::this_thread::sleep_for(300ms);
+    try {
+        for (const auto &goal : goals)
+            move_joint_path(driver, goal);
+    } catch (...) {
+        // Best effort: leave the controller in MoveL even when a leg fails.
+        armgs_set_move_mode(driver, 2);
+        throw;
+    }
+    if (armgs_set_move_mode(driver, 2))
+        throw std::runtime_error("cannot switch back to MoveL");
+    std::this_thread::sleep_for(300ms);
+}
+
+void run_home(const hand_eye::Calibration &calibration, const SceneFile &loaded,
+              const std::string &can, bool switch_mode, int speed_percent) {
+    const auto &wrist = calibration.camera_to_parent;
+    const Joints target = loaded.seed;
+    // Away pose used when the direct joint path is unsafe.
+    const Joints retract = (Joints() << 0.2, 1.1, -1.0, 0.3, 0.55, -0.2).finished();
+    validate_joint_target(target, "home target");
+    std::string message;
+    const Collision target_collision = collision_kind(target, wrist, loaded.scene, message);
+    if (target_collision == Collision::table || target_collision == Collision::obstacle)
+        throw std::runtime_error("home target collision: " + message);
+    cancelled = 0;
+    std::signal(SIGINT, cancel);
+    std::signal(SIGTERM, cancel);
+    std::unique_ptr<Motion, decltype(&armgs_motion_close)> driver(
+        armgs_motion_open(can.c_str()), armgs_motion_close);
+    if (!driver)
+        throw std::runtime_error("cannot open PiPER");
+    const Joints current = checked_start(read_joints(driver.get(), "before home"));
+    const JointPath direct = check_joint_path(current, target, wrist, loaded.scene);
+    JointPath first, second;
+    bool via_retract = false;
+    if (!direct.safe) {
+        first = check_joint_path(current, retract, wrist, loaded.scene);
+        second = check_joint_path(retract, target, wrist, loaded.scene);
+        via_retract = first.safe && second.safe;
+    }
+    if (!direct.safe && !via_retract) {
+        std::string reason = "home path unsafe: direct: " + direct.reason;
+        if (!first.safe) {
+            reason += "; via retract: " + first.reason;
+            if (!second.safe)
+                reason += "; retract to home: " + second.reason;
+        } else {
+            reason += "; via retract: " + second.reason;
+        }
+        throw std::runtime_error(reason);
+    }
+    ensure_motion_ready(driver.get(), switch_mode, speed_percent, "--home");
+    if (direct.safe) {
+        std::cout << "Home: direct" << std::endl;
+        run_joint_motion(driver.get(), {target});
+    } else {
+        std::cout << "Home: via retract" << std::endl;
+        run_joint_motion(driver.get(), {retract, target});
+    }
+    std::cout << "Home reached" << std::endl;
+}
+
+void run_jog(const hand_eye::Calibration &calibration, const SceneFile &loaded, const Joints &target,
+             const std::string &can, bool switch_mode, int speed_percent) {
+    const auto &wrist = calibration.camera_to_parent;
+    validate_joint_target(target, "jog target");
+    std::string message;
+    const Collision target_collision = collision_kind(target, wrist, loaded.scene, message);
+    if (target_collision != Collision::none)
+        throw std::runtime_error("jog target collision: " + message);
+    cancelled = 0;
+    std::signal(SIGINT, cancel);
+    std::signal(SIGTERM, cancel);
+    std::unique_ptr<Motion, decltype(&armgs_motion_close)> driver(
+        armgs_motion_open(can.c_str()), armgs_motion_close);
+    if (!driver)
+        throw std::runtime_error("cannot open PiPER");
+    const Joints current = checked_start(read_joints(driver.get(), "before jog"));
+    const JointPath path = check_joint_path(current, target, wrist, loaded.scene);
+    if (!path.safe)
+        throw std::runtime_error("jog path unsafe: " + path.reason);
+    ensure_motion_ready(driver.get(), switch_mode, speed_percent, "--jog");
+    run_joint_motion(driver.get(), {target});
+    std::cout << "Jog reached" << std::endl;
 }
 } // namespace
 int main(int argc, char **argv) try {
@@ -285,8 +674,10 @@ int main(int argc, char **argv) try {
     }
     std::map<std::string, std::string> args;
     bool run = false, approach_start = false, switch_mode = false, joint_start = false;
+    bool auto_start = false, home = false, jog = false;
     int speed_percent = 10;
     std::vector<double> extra;
+    Joints jog_target{};
     for (int i = 1; i < argc; ++i) {
         std::string key = argv[i];
         if (key == "--state") {
@@ -303,6 +694,16 @@ int main(int argc, char **argv) try {
                          "current pose to the first point first (or --goto-start-joint when the "
                          "first point sits on a joint limit), and --setup-mode [SPEED] to switch "
                          "the arm to CAN control in MoveL mode first.\n"
+                         "With --execute, --auto-start chooses a collision-checked joint-space "
+                         "MoveJ or Cartesian straight-line approach from the current pose to "
+                         "the first point; if neither is safe it exits and asks for homing. "
+                         "During --execute SIGUSR1 pauses between waypoints and SIGUSR2 "
+                         "resumes; Ctrl-C/SIGTERM still cancels.\n"
+                         "Standalone: gs_orbit --home --calibration FILE --scene FILE [--can "
+                         "CAN] [--setup-mode [SPEED]] drives to the scene seed_rad (direct or "
+                         "via a retract pose); gs_orbit --jog J1 J2 J3 J4 J5 J6 --calibration "
+                         "FILE --scene FILE [--can CAN] [--setup-mode [SPEED]] moves to the "
+                         "requested joint target. Both validate collisions before moving.\n"
                          "Diagnostics: gs_orbit --state [CAN] prints control flags, pose and "
                          "joints; gs_orbit --resume [CAN] clears an emergency stop or fault.\n";
             return 0;
@@ -324,6 +725,28 @@ int main(int argc, char **argv) try {
         if (key == "--goto-start-joint") {
             approach_start = true;
             joint_start = true;
+            continue;
+        }
+        if (key == "--auto-start") {
+            auto_start = true;
+            continue;
+        }
+        if (key == "--home") {
+            home = true;
+            continue;
+        }
+        if (key == "--jog") {
+            if (jog)
+                throw std::invalid_argument("repeated --jog");
+            for (int j = 0; j < 6; ++j) {
+                if (i + 1 >= argc)
+                    throw std::invalid_argument("missing --jog values");
+                const std::string value = argv[++i];
+                if (value.rfind("--", 0) == 0)
+                    throw std::invalid_argument("missing --jog values");
+                jog_target[j] = hand_eye::parse_number(value);
+            }
+            jog = true;
             continue;
         }
         if (key == "--setup-mode") {
@@ -356,7 +779,31 @@ int main(int argc, char **argv) try {
         return args[key];
     };
     auto number = [&](std::string key) { return hand_eye::parse_number(required(key)); };
+    if (home && jog)
+        throw std::invalid_argument("choose either --home or --jog");
+    if (auto_start && !run)
+        throw std::invalid_argument("--auto-start requires --execute");
+    if (auto_start && (approach_start || joint_start))
+        throw std::invalid_argument(
+            "--auto-start cannot be combined with --goto-start or --goto-start-joint");
     auto calibration = hand_eye::load_calibration(required("--calibration")).calibration;
+    if (home || jog) {
+        if (run || approach_start || joint_start || auto_start || !extra.empty() ||
+            args.contains("x") || args.contains("y") || args.contains("z") ||
+            args.contains("--radius") || args.contains("--start") || args.contains("--sweep") ||
+            args.contains("--elevation") || args.contains("--roll") ||
+            args.contains("--target") || args.contains("--count") || args.contains("--output"))
+            throw std::invalid_argument("--home/--jog cannot be combined with orbit options");
+        auto can = args.contains("--can") ? required("--can") : "can0";
+        if (can.size() >= 16)
+            throw std::invalid_argument("invalid interface");
+        auto loaded = load_scene_file(required("--scene"), nullptr);
+        if (home)
+            run_home(calibration, loaded, can, switch_mode, speed_percent);
+        else
+            run_jog(calibration, loaded, jog_target, can, switch_mode, speed_percent);
+        return 0;
+    }
     double n = number("--count");
     if (n < 2 || n > 1000 || n != std::floor(n))
         throw std::invalid_argument("invalid count");
@@ -393,29 +840,9 @@ int main(int argc, char **argv) try {
     Scene scene{};
     std::vector<Joints> planned;
     if (run || args.contains("--scene")) {
-        std::ifstream in(required("--scene"));
-        if (!in)
-            throw std::invalid_argument("cannot open scene");
-        auto j = nlohmann::json::parse(in);
-        auto array = [](const nlohmann::json &v, size_t n) {
-            if (!v.is_array() || v.size() != n)
-                throw std::invalid_argument("invalid scene array length");
-            return v.get<std::vector<double>>();
-        };
-        auto seed = array(j.at("seed_rad"), 6);
-        scene.table = j.at("table_z_m").get<double>();
-        scene.clearance = j.at("clearance_m").get<double>();
-        auto radii = array(j.at("radii_m"), 5);
-        std::copy(radii.begin(), radii.end(), scene.radii.begin());
-        scene.obstacles.push_back({center, j.at("object_radius_m").get<double>()});
-        if (!j.at("spheres_m").is_array())
-            throw std::invalid_argument("expected spheres_m array");
-        for (auto &item : j.at("spheres_m")) {
-            auto v = array(item, 4);
-            scene.obstacles.push_back({{v[0], v[1], v[2]}, v[3]});
-        }
-        planned = validate_motion(points, calibration.camera_to_parent, scene,
-                                  Eigen::Map<const Joints>(seed.data()));
+        auto loaded = load_scene_file(required("--scene"), &center);
+        scene = loaded.scene;
+        planned = validate_motion(points, calibration.camera_to_parent, scene, loaded.seed);
         std::cerr << "IK and sampled collision checks passed for " << planned.size()
                   << " waypoints.\n";
     }
@@ -424,7 +851,7 @@ int main(int argc, char **argv) try {
         if (can.size() >= 16)
             throw std::invalid_argument("invalid interface");
         execute(points, calibration, can, required("--output"), scene, planned, approach_start,
-                switch_mode, speed_percent, joint_start);
+                switch_mode, speed_percent, joint_start, auto_start);
     } else {
         std::cout << "capture,x_m,y_m,z_m,rx_rad,ry_rad,rz_rad";
         if (!planned.empty())

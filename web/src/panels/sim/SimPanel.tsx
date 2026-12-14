@@ -3,9 +3,12 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { requestPanel, takePendingTarget, type PendingTarget } from "../../app/targetBridge";
 import {
   CAMERA_REFRESH_MS,
+  CONNECT_ERROR_MESSAGE,
   DEFAULT_PLAN_PARAMS,
   MODE_LABELS,
   POLL_INTERVAL_MS,
+  adoptEffectivePlanParams,
+  autoStartFeedback,
   cacheBustedUrl,
   deriveApiBase,
   errorMessage,
@@ -18,6 +21,7 @@ import {
   normalizePlanParams,
   paramsEqual,
   parsePlanForm,
+  planFeedback,
   planParamsToForm,
   resolveAssetUrl,
   sendCommand,
@@ -43,7 +47,7 @@ type PendingCommand = SimCommand["cmd"];
 type AlertTone = "error" | "ok" | "info";
 
 /**
- * MuJoCo 仿真控制面板：轮询 /api/state、显示实时相机与已拍视角，
+ * 控制面板：轮询 /api/state、显示实时相机与已拍视角（仿真与真机后端共用），
  * 并通过 /api/command 规划轨迹、控制自动采集与手动摆位。
  */
 export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Element {
@@ -75,6 +79,11 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
   // 服务端当前轨迹参数是默认数据源；规划成功后用 plannedRef 判断何时解除 dirty。
   useEffect(() => {
     const serverParams = state?.plan.params;
+    if (!dirty) {
+      // 表单已与后端一致，清除「刚规划完」标记；否则用户后续编辑表单时，
+      // dirty 变化会让该标记误判为规划结果而把输入覆盖回服务端参数。
+      plannedRef.current = undefined;
+    }
     if (serverParams == undefined) {
       return;
     }
@@ -161,10 +170,10 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
     sim?.stage !== undefined && sim.stage !== ""
       ? sim.stage
       : connection === "connecting"
-        ? "正在连接仿真后端…"
+        ? "正在连接控制后端…"
         : connection === "offline"
-          ? "等待仿真后端恢复"
-          : "等待仿真状态";
+          ? "等待控制后端恢复"
+          : "等待控制状态";
 
   const planChip: { label: string; tone: "ok" | "warn" | "err" | "muted" } =
     !online || plan == undefined
@@ -211,13 +220,13 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
       key: "offline",
       tone: "error",
       text:
-        pollError === "无法连接仿真后端" || pollError === ""
-          ? `无法连接仿真后端 ${apiBase}，正在重试…`
+        pollError === CONNECT_ERROR_MESSAGE || pollError === ""
+          ? `无法连接控制后端 ${apiBase}，正在重试…`
           : `${pollError}（${apiBase}），正在重试…`,
     });
   }
   if (sim?.error !== undefined && sim.error !== "") {
-    alerts.push({ key: "sim-error", tone: "error", text: `仿真错误：${sim.error}` });
+    alerts.push({ key: "sim-error", tone: "error", text: `控制错误：${sim.error}` });
   }
   if (plan?.error !== undefined && plan.error !== "" && plan.error !== sim?.error) {
     alerts.push({ key: "plan-error", tone: "error", text: `规划：${plan.error}` });
@@ -307,23 +316,41 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
         });
         return;
       }
-      saveParams(params);
       const next = await refresh();
-      if (next != undefined && (!next.plan.valid || !next.plan.reachable)) {
-        setFeedback({ kind: "error", text: next.plan.error || "规划完成，但轨迹不可达" });
-        return;
-      }
       if (next == undefined) {
+        saveParams(params);
         if (autoStart) {
-          setFeedback({ kind: "error", text: "已发送规划，但无法获取仿真状态，未开始采集" });
+          setFeedback({ kind: "error", text: "已发送规划，但无法获取控制状态，未开始采集" });
           return;
         }
         setFeedback({ kind: "ok", text: result.message || "规划请求已发送" });
         return;
       }
-      plannedRef.current = params;
+      // 后端可能因半径/仰角不可达而自动回退；只要 /api/state 给出有效 plan.params，
+      // 就以生效参数同步表单、plannedRef 与配置，避免表单仍显示请求值，
+      // 导致「开始执行」按旧参数重新规划。
+      const adopted = adoptEffectivePlanParams(params, next.plan);
+      const effective = adopted.params;
+      if (adopted.adopted) {
+        plannedRef.current = effective;
+        setForm(planParamsToForm(effective));
+        saveParams(effective);
+        setDirty(false);
+      }
+      if (!next.plan.valid || !next.plan.reachable) {
+        if (!adopted.adopted) {
+          saveParams(params);
+        }
+        setFeedback({ kind: "error", text: next.plan.error || "规划完成，但轨迹不可达" });
+        return;
+      }
+      if (!adopted.adopted) {
+        // 服务端未返回 plan.params 时保持旧行为：记录请求参数，不主动解除 dirty。
+        plannedRef.current = params;
+        saveParams(params);
+      }
       if (!autoStart) {
-        setFeedback({ kind: "ok", text: result.message || "轨迹已规划" });
+        setFeedback({ kind: "ok", text: planFeedback(result.message, adopted.adjusted) });
         return;
       }
       const startResult = await sendCommand(apiBase, { cmd: "start" });
@@ -335,7 +362,10 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
         await refresh();
         return;
       }
-      setFeedback({ kind: "ok", text: startResult.message || "已开始自动采集" });
+      setFeedback({
+        kind: "ok",
+        text: autoStartFeedback(startResult.message, result.message, adopted.adjusted),
+      });
       await refresh();
     } catch (error) {
       setFeedback({ kind: "error", text: `规划/开始失败：${errorMessage(error)}` });
@@ -396,7 +426,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
       return;
     }
     if (!online) {
-      setFeedback({ kind: "error", text: `未连接仿真后端（${apiBase}），无法规划` });
+      setFeedback({ kind: "error", text: `未连接控制后端（${apiBase}），无法规划` });
       return;
     }
     if (!canPlan) {
@@ -495,7 +525,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
             <div className="armgs-sim-title-wrap">
               <h2 className="armgs-sim-title">轨迹规划测试</h2>
               <span className="armgs-sim-subtitle">
-                MuJoCo 后端
+                控制后端
                 {robot != undefined && robot.model !== "" ? ` · ${robot.model}` : ""}
                 {" · "}点选目标 → 规划 → 执行
               </span>
@@ -507,7 +537,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
                 onClick={() => {
                   requestPanel("armgs");
                 }}
-                title="切换到扫描目标，用仿真相机的 RGB-D 点选目标中心"
+                title="切换到扫描目标，用相机的 RGB-D 点选目标中心"
               >
                 去点选目标
               </button>
@@ -528,7 +558,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
             </span>
             <span className="armgs-sim-stage">{stageText}</span>
             {sim != undefined && (
-              <span className="armgs-sim-time" title="仿真时间">
+              <span className="armgs-sim-time" title="运行时间">
                 t {sim.sim_time_s.toFixed(2)} s
               </span>
             )}
@@ -540,7 +570,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
             <div className="armgs-sim-ee">末端 {formatMeters(robot.ee_xyz_m)} m</div>
           )}
           {robotJoints != undefined && robotJoints.length > 0 && (
-            <div className="armgs-sim-joints" title="MuJoCo 实际关节角（弧度），约 5 Hz 刷新">
+            <div className="armgs-sim-joints" title="机器人实际关节角（弧度），约 5 Hz 刷新">
               <span className="armgs-sim-joints-label">当前关节</span>
               {robotJoints.map((value, index) => (
                 <span key={index} className="armgs-sim-joint">
@@ -575,7 +605,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
             <span className="armgs-sim-muted">环绕轨迹 · 不移动机械臂</span>
           </div>
           <p className="armgs-sim-hint">
-            中心可手填，也可在「扫描目标」点选后点「用于轨迹测试」自动带入并按当前参数规划。规划只做 IK/碰撞预检，不移动机械臂。
+            中心可手填，也可在「扫描目标」点选后点「用于轨迹测试」自动带入并按当前参数规划。规划只做 IK/碰撞预检，不移动机械臂；若后端自动调整了半径/仰角，表单会更新为生效参数。
           </p>
 
           <div className="armgs-sim-field">
@@ -607,6 +637,9 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
                 </label>
               ))}
             </div>
+            <p className="armgs-sim-hint armgs-sim-hint-sub">
+              物体放在支架/垫高物上时，「顶面+桌面」中点会偏低；可改用「表面点」，或把中心 Z 调到物体中部。
+            </p>
           </div>
 
           <div className="armgs-sim-grid-2">
@@ -804,7 +837,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
                 void runSimple("reset", "已复位");
               }}
               disabled={!canReset}
-              title="复位 MuJoCo 状态与规划，不清空已导出数据集；运行中不可复位"
+              title="复位规划与采集状态，不清空已导出数据集；运行中不可复位"
             >
               {busy === "reset" ? "复位中…" : "复位"}
             </button>
@@ -816,7 +849,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
 
         <section className="armgs-sim-card">
           <div className="armgs-sim-section-head">
-            <h3>实时相机（MuJoCo）</h3>
+            <h3>实时相机</h3>
             <span className="armgs-sim-muted">
               {camera.width} × {camera.height}
               {online ? " · 实时" : ""}
@@ -1097,7 +1130,7 @@ function CameraFeed({
   const showImage = online && loaded && !failed && src != undefined;
   let placeholder = "";
   if (!online) {
-    placeholder = connecting ? "正在连接仿真后端…" : "未连接仿真后端";
+    placeholder = connecting ? "正在连接控制后端…" : "未连接控制后端";
   } else if (failed) {
     placeholder = "相机画面加载失败，自动重试中…";
   } else if (!loaded) {

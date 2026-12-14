@@ -1,0 +1,9 @@
+{
+  "center_m": [0.3699, 0.0013, 0.17],
+  "radius_m": 0.16,
+  "count": 8,
+  "start_deg": 158.0,
+  "sweep_deg": 44.0,
+  "elevations_deg": [42.0, 50.0, 58.0],
+  "roll_deg": 0.0
+}

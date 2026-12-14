@@ -1,10 +1,11 @@
 import { spawn, execFile } from "node:child_process";
 import { promisify, parseArgs } from "node:util";
-import { readFile, open } from "node:fs/promises";
+import { readFile, open, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { dirname, join } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
+import { createServer } from "node:http";
 import { decodeIter } from "cbor-x";
 import { encode } from "fast-png";
 import { fileURLToPath } from "node:url";
@@ -17,6 +18,7 @@ import schemas from "@foxglove/schemas/jsonschema.js";
 import { WebSocketServer } from "ws";
 import { McapWriter } from "@mcap/core";
 import { FileHandleWritable } from "@mcap/nodejs";
+import { BackendError, createRealBackend } from "./realBackend.mjs";
 
 glMatrix.setMatrixArrayType(Float64Array);
 const exec = promisify(execFile);
@@ -39,6 +41,13 @@ const { values: opts } = parseArgs({
     "no-camera": { type: "boolean" },
     fps: { type: "string", default: "4" },
     "camera-fps": { type: "string", default: "15" },
+    scene: { type: "string" },
+    orbit: { type: "string" },
+    "plan-defaults": { type: "string" },
+    "captures-dir": { type: "string", default: "captures" },
+    speed: { type: "string", default: "10" },
+    "web-dir": { type: "string" },
+    "http-port": { type: "string", default: "0" },
     port: { type: "string", default: "8765" },
     host: { type: "string", default: "127.0.0.1" },
     once: { type: "boolean" },
@@ -47,7 +56,7 @@ const { values: opts } = parseArgs({
 });
 if (opts.help || !opts.calibration || (opts.once && !opts.record)) {
   console.log(
-    "node bridge.mjs --calibration FILE [--view DIR | --capture BIN --can can0] [--urdf FILE] [--mesh-base URL] [--joints BIN] [--no-camera] [--fps 4] [--host 127.0.0.1] [--port 8765] [--record FILE.mcap [--once]]",
+    "node bridge.mjs --calibration FILE [--view DIR | --capture BIN --can can0] [--urdf FILE] [--mesh-base URL] [--joints BIN] [--no-camera] [--fps 4] [--host 127.0.0.1] [--port 8765] [--record FILE.mcap [--once]] [--scene FILE --orbit BIN --plan-defaults FILE --captures-dir DIR --speed 10 --web-dir DIR --http-port 8080]",
   );
   process.exit(opts.help ? 0 : 2);
 }
@@ -91,6 +100,26 @@ const jointsBin =
 // 用这个模式让 3D 机械臂仍能实时跟关节运动；点云与彩色图此时不可用。
 const useCamera = !opts["no-camera"];
 if (!useCamera && !jointsBin) throw Error("--no-camera 需要 --joints 或采集二进制旁有 piper");
+// 真机控制后端：与 MuJoCo 后端相同的 REST 协议；需要 --scene 才能规划。
+const scenePath = opts.scene ? resolve(opts.scene) : undefined;
+const scene = scenePath ? JSON.parse(await readFile(scenePath, "utf8")) : undefined;
+const planDefaults = opts["plan-defaults"]
+  ? JSON.parse(await readFile(resolve(opts["plan-defaults"]), "utf8"))
+  : undefined;
+const orbitBin =
+  opts.orbit ??
+  (existsSync(join(dirname(opts.capture), "gs_orbit")) ? join(dirname(opts.capture), "gs_orbit") : undefined);
+const bridgeDir = dirname(fileURLToPath(import.meta.url));
+const webDir = (() => {
+  if (opts["web-dir"]) return resolve(opts["web-dir"]);
+  for (const candidate of [join(bridgeDir, "web"), join(bridgeDir, "dist")]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+})();
+const extraHttpPort = Number(opts["http-port"] ?? 0);
+const speedPercent = Math.min(100, Math.max(1, Number(opts.speed) || 10));
+
 const JOINT_NAMES = ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"];
 // 真机 30 fps 采集 + PNG 编码 + 点云 base64 会吃满 Jetson 的一个核，
 // 浏览器观看时还会通过管道反压让 gs_telemetry 丢帧超时。预览默认降到 4 fps；
@@ -146,6 +175,7 @@ const topics = {
         },
       }
     : {}),
+  ...(scenePath ? { "/armgs/plan": schemas.PointCloud } : {}),
 };
 async function row(path) {
   const records = parse(await readFile(path), { columns: true, cast: true });
@@ -333,6 +363,11 @@ function messages(c, p, rgb, depth, includePoints = true) {
   };
 }
 let child, jointChild;
+// 真机控制后端与 REST 状态共享的最新反馈/预览；相机在执行期间会被暂停让给 gs_orbit。
+let latestJoints;
+let latestCamera;
+let lastPreviewPng;
+let cameraPaused = false;
 /**
  * 采集进程遇到偶发失败会自己退出（CAN 反馈缺失、首帧未对齐等）。
  * 这里把它看护起来：只要不是主动停止，就重启并继续输出，
@@ -341,6 +376,10 @@ let child, jointChild;
 async function* live() {
   let failures = 0;
   while (!stop) {
+    if (cameraPaused) {
+      await delay(150);
+      continue;
+    }
     child = spawn(opts.capture, ["--can", opts.can, "--fps", opts["camera-fps"]], {
       stdio: ["ignore", "pipe", "inherit"],
     });
@@ -352,6 +391,7 @@ async function* live() {
       for await (const { camera, pose, rgb, depth } of decodeIter(child.stdout, {
         mapsAsObjects: true,
       })) {
+        if (cameraPaused) break;
         failures = 0;
         // 编码留给主循环在限速之后做，丢弃的帧不编码 PNG 和点云。
         yield {
@@ -364,9 +404,13 @@ async function* live() {
     } catch (err) {
       // 采集进程被中断时最后一条 CBOR 可能不完整，按「流中断」处理并重启。
       if (stop) return;
-      console.error("采集流中断:", err?.message ?? err);
+      if (!cameraPaused) console.error("采集流中断:", err?.message ?? err);
     }
     if (stop) return;
+    if (cameraPaused) {
+      await delay(150);
+      continue;
+    }
     if (failure) throw failure;
     if (++failures > 5) throw Error("Telemetry source keeps stopping");
     console.error("采集进程退出，1 秒后重启");
@@ -422,6 +466,9 @@ const writer =
   file && new McapWriter({ writable: new FileHandleWritable(file) });
 const channels = new Map();
 let ws,
+  httpServer,
+  extraHttpServer,
+  periodicTask,
   stop = false,
   started = false;
 let recordSequence = 0;
@@ -455,6 +502,222 @@ async function stopChild(proc) {
   proc.kill();
   await Promise.race([exited, delay(3000)]);
 }
+/** 暂停相机采集，把 G305 让给 gs_orbit --execute；等子进程退出并留出释放时间。 */
+async function pauseCamera() {
+  if (cameraPaused) return;
+  cameraPaused = true;
+  const proc = child;
+  if (proc && proc.exitCode === null && proc.signalCode === null) {
+    const exited = once(proc, "exit");
+    proc.kill("SIGTERM");
+    await Promise.race([exited, delay(3000)]);
+    if (proc.exitCode === null && proc.signalCode === null) {
+      const killed = once(proc, "exit");
+      proc.kill("SIGKILL");
+      await Promise.race([killed, delay(1000)]);
+    }
+  }
+  await delay(300);
+}
+async function resumeCamera() {
+  cameraPaused = false;
+}
+/** 真机控制后端：与 MuJoCo 后端同协议；--scene 缺省时规划会返回明确错误。 */
+const backend = createRealBackend({
+  orbitBin,
+  calibrationPath: opts.calibration,
+  calibration: cal,
+  scenePath,
+  scene,
+  can: opts.can,
+  capturesDir: opts["captures-dir"],
+  speedPercent,
+  planDefaults,
+  hooks: {
+    getJoints: () => latestJoints,
+    getCamera: () => latestCamera,
+    setPreviewPng: (png) => {
+      lastPreviewPng = png;
+    },
+    pauseCamera,
+    resumeCamera,
+  },
+  log: (...args) => console.error("[real]", ...args),
+});
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Accept",
+};
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript",
+  ".mjs": "application/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".dae": "model/vnd.collada+xml",
+  ".stl": "model/stl",
+  ".urdf": "application/xml",
+  ".xml": "application/xml",
+  ".map": "application/json",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+};
+function sendJson(res, status, payload, extra = {}) {
+  const body = Buffer.from(JSON.stringify(payload));
+  res.writeHead(status, {
+    ...CORS,
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": body.length,
+    "Cache-Control": "no-store",
+    ...extra,
+  });
+  res.end(body);
+}
+async function serveStatic(res, pathname) {
+  if (!webDir) return false;
+  const rel = pathname === "/" || pathname === "" ? "/index.html" : pathname;
+  const file = resolve(webDir, "." + rel);
+  if (file !== webDir && !file.startsWith(webDir + sep)) return false;
+  let info;
+  try {
+    info = await stat(file);
+  } catch {
+    return false;
+  }
+  if (!info.isFile()) return false;
+  const data = await readFile(file);
+  res.writeHead(200, {
+    ...CORS,
+    "Content-Type": MIME[extname(file).toLowerCase()] ?? "application/octet-stream",
+    "Content-Length": data.length,
+    "Cache-Control": "no-cache",
+  });
+  res.end(data);
+  return true;
+}
+async function handleHttp(req, res) {
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, CORS);
+    res.end();
+    return;
+  }
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname);
+  } catch {
+    sendJson(res, 400, { ok: false, error: "非法 URL" });
+    return;
+  }
+  try {
+    if (pathname === "/api/health" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, service: "armgs_real", mujoco: null });
+      return;
+    }
+    if (pathname === "/api/state" && req.method === "GET") {
+      sendJson(res, 200, backend.state());
+      return;
+    }
+    if (pathname === "/api/camera.jpg" && req.method === "GET") {
+      if (!lastPreviewPng) {
+        sendJson(res, 404, { ok: false, error: "暂无相机画面" });
+        return;
+      }
+      res.writeHead(200, {
+        ...CORS,
+        "Content-Type": "image/png",
+        "Content-Length": lastPreviewPng.length,
+        "Cache-Control": "no-store",
+      });
+      res.end(lastPreviewPng);
+      return;
+    }
+    const viewMatch = /^\/api\/views\/(\d+)\.(?:jpg|png)$/.exec(pathname);
+    if (viewMatch && req.method === "GET") {
+      const png = await backend.viewPreview(Number(viewMatch[1]));
+      if (!png) {
+        sendJson(res, 404, { ok: false, error: "视角尚未保存" });
+        return;
+      }
+      res.writeHead(200, {
+        ...CORS,
+        "Content-Type": "image/png",
+        "Content-Length": png.length,
+        "Cache-Control": "no-store",
+      });
+      res.end(png);
+      return;
+    }
+    if (pathname === "/api/dataset/transforms.json" && req.method === "GET") {
+      const data = await backend.transforms();
+      if (!data) {
+        sendJson(res, 404, { ok: false, error: "尚未生成 transforms.json" });
+        return;
+      }
+      res.writeHead(200, {
+        ...CORS,
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": data.length,
+        "Cache-Control": "no-store",
+      });
+      res.end(data);
+      return;
+    }
+    if (pathname === "/api/command" && req.method === "POST") {
+      let raw = "";
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 2_000_000) {
+          sendJson(res, 413, { ok: false, error: "请求体过大" });
+          return;
+        }
+      }
+      let body;
+      try {
+        body = JSON.parse(raw === "" ? "{}" : raw);
+      } catch {
+        sendJson(res, 400, { ok: false, error: "请求不是有效 JSON" });
+        return;
+      }
+      try {
+        const result = await backend.command(body);
+        sendJson(res, 200, { ok: true, message: result?.message ?? "" });
+      } catch (err) {
+        if (err instanceof BackendError) {
+          sendJson(res, err.status ?? 400, { ok: false, error: err.message, message: err.message });
+        } else {
+          console.error("控制命令失败:", err?.stack ?? err);
+          sendJson(res, 500, { ok: false, error: err?.message ?? String(err) });
+        }
+      }
+      return;
+    }
+    if (pathname.startsWith("/api/")) {
+      sendJson(res, 404, { ok: false, error: "未知接口 " + pathname });
+      return;
+    }
+    if ((req.method === "GET" || req.method === "HEAD") && (await serveStatic(res, pathname))) return;
+    if (pathname === "/" && req.method === "GET") {
+      res.writeHead(200, { ...CORS, "Content-Type": "text/plain; charset=utf-8" });
+      res.end("ArmGS 真机桥接：未配置 --web-dir，或页面由其他静态服务器托管。");
+      return;
+    }
+    sendJson(res, 404, { ok: false, error: "未找到 " + pathname });
+  } catch (err) {
+    console.error("HTTP 处理失败:", err?.stack ?? err);
+    if (!res.headersSent) sendJson(res, 500, { ok: false, error: err?.message ?? String(err) });
+    else res.end();
+  }
+}
+
 process.on("SIGINT", () => {
   stop = true;
   child?.kill();
@@ -497,9 +760,12 @@ try {
     channels.set(topic, { description, channelId });
   }
   if (!opts.once) {
+    const handler = (req, res) => {
+      void handleHttp(req, res);
+    };
+    httpServer = createServer(handler);
     ws = new WebSocketServer({
-      host: opts.host,
-      port: Number(opts.port),
+      server: httpServer,
       handleProtocols: (p) => negotiator.handleProtocols(p),
     });
     // Each protocol instance owns one client's subscriptions and outgoing queue.
@@ -519,15 +785,28 @@ try {
       stop = true;
       process.exitCode = 1;
     });
-    ws.on("listening", () => {
-      const { address, port } = ws.address();
+    httpServer.on("error", (err) => {
+      console.error("HTTP/WS 监听失败:", err?.message ?? err);
+      stop = true;
+      process.exitCode = 1;
+    });
+    httpServer.listen(Number(opts.port), opts.host, () => {
+      const { address, port } = httpServer.address();
       const shown = address.includes(":") ? `[${address}]` : address;
       console.log(`Lichtblick ws://${shown}:${port}`);
     });
+    if (extraHttpPort > 0 && extraHttpPort !== Number(opts.port)) {
+      extraHttpServer = createServer(handler);
+      extraHttpServer.on("error", (err) => {
+        console.error("附加 HTTP 端口不可用:", extraHttpPort, err?.message ?? err);
+      });
+      extraHttpServer.listen(extraHttpPort, opts.host);
+    }
   }
   if (jointsBin) {
     jointsTask = (async () => {
       for await (const joints of liveJoints()) {
+        latestJoints = joints;
         const ms = Date.now(),
           time = BigInt(ms) * 1000000n;
         const timestamp = {
@@ -546,24 +825,39 @@ try {
       }
     })().catch((err) => console.error("关节流失败:", err?.message ?? err));
   }
-  if (!useCamera) {
-    // 关节流在 jointsTask 里持续发布。没有相机循环时也要周期发布 URDF，
-    // 否则 3D 面板收不到 /robot_description，机械臂不会出现（也不会随关节动）。
-    const robot = urdf === undefined ? undefined : Buffer.from(JSON.stringify({ data: urdf }));
-    let lastRobot = 0;
-    while (!stop) {
-      if (robot !== undefined && Date.now() - lastRobot >= 1000) {
+  // 周期补发 URDF 与规划轨迹：相机循环在真机执行期间会暂停，新连上的
+  // 浏览器仍要能立即拿到机械臂模型与轨迹；规划点云每 500 ms 重发一次。
+  if (urdf !== undefined || (scenePath !== undefined && channels.has("/armgs/plan"))) {
+    periodicTask = (async () => {
+      let tick = 0;
+      while (!stop) {
+        await delay(250);
+        if (stop) break;
         const ready = readyPeers();
-        if (ready.length > 0) {
-          const time = BigInt(Date.now()) * 1000000n;
-          for (const { server, ids } of ready) {
-            server.sendMessage(ids.get("/robot_description"), time, robot);
-          }
-          lastRobot = Date.now();
+        if (ready.length === 0) {
+          tick += 1;
+          continue;
         }
+        const time = BigInt(Date.now()) * 1000000n;
+        if (urdf !== undefined && tick % 4 === 0) {
+          const data = Buffer.from(JSON.stringify({ data: urdf }));
+          for (const { server, ids } of ready) {
+            server.sendMessage(ids.get("/robot_description"), time, data);
+          }
+        }
+        if (scenePath !== undefined && channels.has("/armgs/plan") && tick % 2 === 0) {
+          const data = Buffer.from(JSON.stringify(backend.planMarkers()));
+          for (const { server, ids } of ready) {
+            server.sendMessage(ids.get("/armgs/plan"), time, data);
+          }
+        }
+        tick += 1;
       }
-      await delay(200);
-    }
+    })();
+  }
+  if (!useCamera) {
+    // 关节流与 URDF/规划由 jointsTask、periodicTask 持续发布，这里只保持进程存活。
+    while (!stop) await delay(200);
   }
   let sequence = 0,
     lastFrame = 0,
@@ -579,6 +873,7 @@ try {
     } else {
       const next = await source.next();
       if (stop || next.done) break;
+      latestCamera = next.value.camera;
       // 限速只作用于 live 帧；先丢弃再编码/发布，避免反压真机采集进程。
       if (!opts.once && frameIntervalMs > 0 && Date.now() - lastFrame < frameIntervalMs) {
         continue;
@@ -588,6 +883,9 @@ try {
       const { camera, pose, rgb, depth } = next.value;
       frame = messages(camera, pose, rgb, depth, pointFrame++ % POINT_EVERY === 0);
       lastFrame = Date.now();
+    }
+    if (frame?.["/armgs/color"]?.data) {
+      lastPreviewPng = Buffer.from(frame["/armgs/color"].data, "base64");
     }
     if (stop) break;
     // Decide once per RGB-D group. Slow viewers skip complete groups without
@@ -626,11 +924,15 @@ try {
   }
 } finally {
   stop = true;
+  await backend.dispose?.();
   ws?.clients.forEach((c) => c.terminate());
   ws?.close();
+  httpServer?.close();
+  extraHttpServer?.close();
   try {
     await Promise.all([stopChild(child), stopChild(jointChild)]);
     await jointsTask?.catch(() => {});
+    await periodicTask?.catch(() => {});
     await recordChain;
     if (started) await writer.end();
   } finally {

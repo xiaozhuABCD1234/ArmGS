@@ -1,5 +1,5 @@
 /**
- * 仿真面板样式。build.mjs 没有把 .css 产物挂进 index.html，
+ * 控制面板样式。build.mjs 没有把 .css 产物挂进 index.html，
  * 因此把样式作为字符串随组件注入 <style>，不依赖构建脚本改动。
  * 配色沿用上位机：背景 #101820 / 卡片 #16212b / 描边 #223140 /
  * 强调 #86e4d2、警示 #ffd166、错误 #ff8a80。
@@ -245,6 +245,11 @@ export const SIM_CSS = `
   color: #7f96aa;
   font-size: 11.5px;
   line-height: 1.45;
+}
+.armgs-sim-hint-sub {
+  margin-top: -4px;
+  color: #6f8699;
+  font-size: 10.5px;
 }
 
 .armgs-sim-progress {

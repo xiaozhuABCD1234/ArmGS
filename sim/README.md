@@ -175,7 +175,7 @@ bazel --output_user_root=/tmp/bazel-armgs test //sim:planner_test
 # 上位机类型检查、构建与测试
 npm --prefix web run typecheck
 npm --prefix web run build
-npm --prefix web test     # 43/43 通过；bridge 测试（6 项）依赖 bazel-bin/gs_orbit，sim_server 测试依赖已构建的 armgs_sim 与 EGL（缺失时自动 skip）
+npm --prefix web test     # 53/53 通过；bridge 测试（6 项）依赖 bazel-bin/gs_orbit，real_backend 测试（6 项）用 fake gs_orbit 覆盖真机 REST/回退规划/执行/回零/停止，sim_server 测试依赖已构建的 armgs_sim 与 EGL（缺失时自动 skip）
 ```
 
 仿真服务集成测试会实际启动 `armgs_sim`（随机端口），验证 `/armgs/depth`、`/armgs/pick` 广告、RGB-D 点选、`wrist_matrix` 与手眼标定一致、`/joint_states` 广播；点选数学、JPEG/PNG 兼容、目标交接、关节角转欧拉角与面板配置迁移均有单测。

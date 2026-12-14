@@ -1,6 +1,11 @@
-# MuJoCo 仿真后端接口约定
+# 控制后端接口约定（MuJoCo 仿真 / 真机桥接共用）
 
--`//sim:armgs_sim --serve` 启动后，同一端口同时提供：
+「轨迹测试」面板只认这一套 REST + Foxglove WS 协议，不区分后端。以下两种实现都提供它：
+
+- **MuJoCo 仿真**：`//sim:armgs_sim --serve`；
+- **真机**：`web/bridge.mjs`（部署包 `share/bridge.mjs`）加 `--scene`、`--orbit`、`--plan-defaults` 等参数；它同时负责相机、关节流与 URDF。
+
+`armgs_sim --serve` 启动后，同一端口同时提供：
 
 - 静态上位机 `web/dist/`（`GET /`）；
 - Foxglove WebSocket（任意路径升级，子协议 `foxglove.websocket.v1`），供 Lichtblick 3D / 图像面板使用；
@@ -8,6 +13,8 @@
 - 机器人模型与网格资源（`/model/*`），供 URDF 渲染使用。
 
 默认端口 `8765`、默认监听 `127.0.0.1`。页面若由本进程托管，控制 API 与页面同源；若页面由 `npm --prefix web run dev`（8090）提供，则「轨迹测试」面板按 `?api=`、`?connect=` 或 `http://<hostname>:8765` 推导 API 地址。真机桥接也默认占用 8765，因此同一端口不要同时运行桥接与仿真服务。
+
+真机桥接在 8765 上提供 WS + REST + 静态页面 + `/model/*`，并可用 `--http-port 8080` 再开一个同样的静态/API 端口，方便沿用原 8080 地址；页面在哪个端口打开，API 就同源在哪个端口。`/api/health` 返回 `{ "ok": true, "service": "armgs_real" }`（仿真为 `armgs_sim`）。
 
 ## GET /api/state
 
@@ -147,10 +154,10 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/camera.jpg` | 当前腕部相机实时 JPEG（`Cache-Control: no-store`） |
+| GET | `/api/camera.jpg` | 当前腕部相机实时画面（`Cache-Control: no-store`）；仿真为 JPEG，真机为 PNG，真机执行期间为最近保存的视角 |
 | GET | `/api/views/<n>.jpg` | 第 n 个已保存视角的 JPEG 预览（n 从 1 开始；未保存返回 404） |
 | GET | `/api/dataset/transforms.json` | 最近一次采集的 Nerfstudio `transforms.json`（未导出返回 404） |
-| GET | `/api/health` | `{ "ok": true, "service": "armgs_sim" }` |
+| GET | `/api/health` | `{ "ok": true, "service": "armgs_sim" | "armgs_real" }` |
 | GET | `/model/...` | PiPER / 夹爪 DAE、STL 与合并 `piper.urdf` 资源（带 CORS 响应头） |
 
 ## Foxglove WebSocket 话题
@@ -172,3 +179,17 @@
 `/robot_description` 与 `/joint_states` 供 3D 面板显示并驱动 PiPER URDF（ArmGS 的 `JointStateAnimator` 场景扩展写回 link frame；Lichtblick 自带 Urdfs 不会自动写回）；`/armgs/color|depth|intrinsics|pick` 供「扫描目标」点选，是点选能否工作的关键；`/armgs/points`、`/armgs/plan` 叠加显示场景与轨迹；`/armgs/color`、`/armgs/intrinsics` 供图像面板使用。
 
 广播节拍：`/joint_states` 20 Hz（50 ms）；`/armgs/color`、`/armgs/depth`、`/armgs/intrinsics`、`/armgs/pick`、`/armgs/tf` 随新相机帧约 6 Hz 一起发布；`/armgs/points` 约 480 ms；`/armgs/plan` 在规划版本变化时发布，订阅时也会立即补发一次。点云为当前帧而非累积点云，仅用于观察，不作为精度证据。
+
+## 真机后端（armgs_real）的差异
+
+真机桥接实现同样的状态字段与命令，以下行为与仿真不同，面板无需改动：
+
+- **规划**：调用 `gs_orbit` 预览版（纯离线 IK/碰撞检查，不使能、不运动）。若请求的半径/仰角不可达，会依次尝试若干半径/仰角组合，成功后把**生效参数**写回 `plan.params`，响应 `message` 与 `sim.message` 均说明「原参数不可达，已自动调整为…」；中心、张数、起始/扫掠/滚转不变。UI 会采纳生效参数再继续「开始执行」。请求参数本身非法（张数、仰角递增、扫掠等）返回 400，不自动修正。
+- **开始执行**：`gs_orbit --execute --auto-start --setup-mode <speed>`。`--auto-start` 先检查当前关节到首点的关节空间路径：桌面/物体碰撞必拒绝；自碰撞只在起始姿态本身已被保守胶囊判为自碰撞时容忍（折叠/收拢位）；关节路径不安全时再检查笛卡尔直线接近，两者都不安全就报错并要求先回零。执行前桥接暂停 `gs_telemetry` 把 G305 让给 `gs_orbit`；**执行期间** `/api/camera.jpg` 返回最近保存的视角（逐个更新），`/armgs/points` 与实时相机暂停，3D 仍通过 `/joint_states` 与 `/armgs/plan` 更新机械臂和轨迹。结束后桥接自动恢复 `gs_telemetry`。数据集目录为 `<captures-dir>/real_YYYYMMDD_HHMMSS`，每视角保存 `session_001/NNN/`（color.ppm、depth.pgm、pose.csv、camera.csv）与根目录 `transforms.json`；`/api/views/<n>.jpg` 与 `/api/dataset/transforms.json` 可访问。
+- **暂停/继续**：`pause` 向 `gs_orbit` 发 `SIGUSR1`，`resume` 发 `SIGUSR2`；在下一个安全点生效（通常为下一航点之间或停稳/拍摄等待中），暂停时不会触发 15 秒航点超时；`stop`/`SIGINT` 仍可中断。
+- **停止**：`stop` 发 `SIGINT`；`gs_orbit` 停止下发后续目标后退出，已保存视角与 `transforms.json` 保留，模式回 `idle`、`capture.done=false`；再开始会新建目录。
+- **回零/复位/点动**：`home` 调 `gs_orbit --home`，目标是场景 `seed_rad` 观察位，直连不安全时经收拢位 `[0.2,1.1,-1.0,0.3,0.55,-0.2]`；回零期间相机继续实时。`jog` 调 `gs_orbit --jog J1..J6`（校验限位与关节路径）。`reset` 先回零，再清空规划与采集状态；已写出的数据集保留。
+- **相机/图像**：`/api/camera.jpg`、`/api/views/<n>.jpg` 即使 URL 以 `.jpg` 结尾，真机返回的字节是 PNG（`Content-Type: image/png`），浏览器可直接显示；`/armgs/color` 也是 PNG。相机参数来自 `gs_telemetry` 最新帧；执行/回零期间沿用最后一帧。
+- **机器人状态**：`robot.joints_rad` 来自 `piper --joints` 实时反馈；`ee` 与 `camera` 由同一改进 DH 链 FK 得到，`camera = ee · T_ee_camera`；`joint_targets_rad` 与实测相同。
+- **规划轨迹**：`/armgs/plan` 为每个航点的相机位置（拍摄点绿色、过渡点琥珀色），规划后约 500 ms 周期重发，新连接的 3D 面板可立即显示；规划失效/复位后发送空点云清除。
+- **默认参数**：规划表单初始值来自 `/api/state` 的 `plan.params`；真机默认值由桥接 `--plan-defaults FILE` 提供（仓库示例 `examples/plan_defaults_real.json`），未提供时用与仿真相同的默认值。

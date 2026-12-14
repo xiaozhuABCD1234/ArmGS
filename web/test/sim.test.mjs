@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ApiError,
+  CONNECT_ERROR_MESSAGE,
   DEFAULT_PLAN_PARAMS,
   MODE_LABELS,
+  adoptEffectivePlanParams,
+  autoStartFeedback,
   cacheBustedUrl,
   deriveApiBase,
   errorMessage,
@@ -17,6 +20,7 @@ import {
   normalizeSimState,
   paramsEqual,
   parsePlanForm,
+  planFeedback,
   planParamsToForm,
   resolveAssetUrl,
 } from "../src/panels/sim/api.ts";
@@ -345,14 +349,14 @@ test("normalizeSimState：非对象响应与缺少 sim 字段抛 ApiError", () =
   for (const raw of [null, undefined, [], 42, true, "text"]) {
     assert.throws(() => normalizeSimState(raw), (error) => {
       assert.ok(error instanceof ApiError);
-      assert.equal(error.message, "仿真状态响应格式异常");
+      assert.equal(error.message, "控制状态响应格式异常");
       return true;
     });
   }
   for (const raw of [{}, { sim: null }, { sim: {} }, { plan: {}, capture: {} }]) {
     assert.throws(() => normalizeSimState(raw), (error) => {
       assert.ok(error instanceof ApiError);
-      assert.equal(error.message, "仿真状态响应缺少 sim 字段");
+      assert.equal(error.message, "控制状态响应缺少 sim 字段");
       return true;
     });
   }
@@ -637,8 +641,80 @@ test("cacheBustedUrl：追加时间戳并保留查询串与 hash", () => {
 
 test("errorMessage：Error 与任意值转为可展示字符串", () => {
   assert.equal(errorMessage(new Error("boom")), "boom");
-  assert.equal(errorMessage(new ApiError("无法连接仿真后端")), "无法连接仿真后端");
+  assert.equal(errorMessage(new ApiError("无法连接控制后端")), "无法连接控制后端");
+  assert.equal(CONNECT_ERROR_MESSAGE, "无法连接控制后端");
   assert.equal(errorMessage("raw"), "raw");
   assert.equal(errorMessage(42), "42");
   assert.equal(errorMessage(null), "null");
+});
+
+test("adoptEffectivePlanParams：优先采纳服务端生效参数并标记是否自动调整", () => {
+  const requested = DEFAULT_PLAN_PARAMS;
+  const effective = {
+    ...requested,
+    radius_m: 0.12,
+    elevations_deg: [45, 57, 69],
+  };
+  const adopted = adoptEffectivePlanParams(requested, {
+    valid: true,
+    params: effective,
+  });
+  assert.equal(adopted.adopted, true);
+  assert.equal(adopted.adjusted, true);
+  assert.equal(adopted.params, effective);
+  assert.deepEqual(adopted.params, effective);
+  // 不修改调用方传入的请求参数。
+  assert.deepEqual(requested, DEFAULT_PLAN_PARAMS);
+
+  // 服务端给出相同参数时同样采纳，但不标记为自动调整。
+  const same = { ...requested, elevations_deg: [...requested.elevations_deg] };
+  const unchanged = adoptEffectivePlanParams(requested, { valid: true, params: same });
+  assert.equal(unchanged.adopted, true);
+  assert.equal(unchanged.adjusted, false);
+  assert.equal(unchanged.params, same);
+
+  // 容差内视为未调整（沿用 paramsEqual 语义）。
+  const near = { ...requested, radius_m: 0.1600005 };
+  const nearAdopted = adoptEffectivePlanParams(requested, { valid: true, params: near });
+  assert.equal(nearAdopted.adopted, true);
+  assert.equal(nearAdopted.adjusted, false);
+
+  // 规划无效或服务端未给出 params 时保留请求参数。
+  for (const plan of [
+    undefined,
+    { valid: false, params: effective },
+    { valid: true, params: undefined },
+    { valid: true },
+  ]) {
+    const fallback = adoptEffectivePlanParams(requested, plan);
+    assert.equal(fallback.adopted, false);
+    assert.equal(fallback.adjusted, false);
+    assert.equal(fallback.params, requested);
+  }
+});
+
+test("planFeedback：保留后端说明并在自动调整时标注已采用生效参数", () => {
+  assert.equal(planFeedback("轨迹已规划", false), "轨迹已规划");
+  assert.equal(planFeedback("", false), "轨迹已规划");
+  assert.equal(planFeedback("   ", false), "轨迹已规划");
+  assert.equal(
+    planFeedback("半径 0.16 不可达，已自动调整", true),
+    "半径 0.16 不可达，已自动调整（已采用生效规划参数）",
+  );
+  assert.equal(planFeedback("", true), "已自动调整规划参数并采用");
+});
+
+test("autoStartFeedback：开始成功文案沿用开始消息并附带规划调整说明", () => {
+  assert.equal(autoStartFeedback("已开始自动采集", "半径已自动调整", false), "已开始自动采集");
+  assert.equal(autoStartFeedback("开始采集", "半径已自动调整", false), "开始采集");
+  assert.equal(autoStartFeedback("", "半径已自动调整", false), "已开始自动采集");
+  assert.equal(
+    autoStartFeedback("已开始自动采集", "半径已自动调整", true),
+    "已开始自动采集（半径已自动调整）",
+  );
+  assert.equal(autoStartFeedback("开始采集", "", true), "开始采集（规划参数已自动调整）");
+  assert.equal(
+    autoStartFeedback("", "", true),
+    "已开始自动采集（规划参数已自动调整）",
+  );
 });

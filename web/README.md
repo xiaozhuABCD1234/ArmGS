@@ -65,7 +65,9 @@ npm start -- --calibration ../captures/calib/handeye.json --can can1 \
 - `--joints BIN`：启动 `piper --joints --can ...`，以 20 Hz 发布 `/joint_states`。缺省自动查找 `--capture` 同目录的 `piper`；`--no-joints` 关闭。
 - `--urdf FILE` / `--mesh-base URL`：发布 `/robot_description` 并重写 `package://agx_arm_description/agx_arm_urdf/`。真机 3D 需把 `sim/model/agx_arm_urdf` 放到静态服务器的 `/model/agx_arm_urdf/` 下，并传 `--mesh-base http://<设备>:8080/model/agx_arm_urdf/`。带相机时 URDF 随帧发布；`--no-camera` 时每秒向已连接观看者重发一次（否则 3D 只看到话题声明、不加载机械臂）。
 - `--fps`（默认 4）与 `--camera-fps`（默认 15）：真机预览限速。NX 上 30 fps 相机再加 PNG/点云编码会反压采集进程，导致丢帧/超时；PNG 使用 level 0 换 CPU，点云每 2 帧一次。
-- `--no-camera`：只发布 URDF 与关节状态，不打开相机。用于 `gs_orbit --execute` 独占相机时仍让 3D 机械臂随关节运动；已在 dm-nx 真机低速拍摄中验证。
+- `--scene FILE`、`--orbit BIN`、`--plan-defaults FILE`、`--captures-dir DIR`、`--speed 10`：启用真机控制后端（与 MuJoCo 相同的 `/api/*` 协议与 `/armgs/plan`）。`--scene` 是规划/执行用的场景 JSON，`--orbit` 缺省找 `--capture` 同目录的 `gs_orbit`，`--plan-defaults` 提供规划表单的初始参数，`--captures-dir` 是数据集根目录，`--speed` 是实机速度百分比。缺 `--scene` 时健康检查仍可用，但规划会报错。
+- `--web-dir DIR`、`--http-port PORT`：桥接自己托管静态站点与 `/model/*`（缺省自动找 `share/web` 或 `web/dist`），并可在 WebSocket 端口之外再开一个 HTTP 端口；部署时设 `--http-port 8080` 可沿用原 8080 地址，页面在哪个端口打开 API 就同源在哪个端口。
+- `--no-camera`：只发布 URDF/关节/规划状态，不打开相机。用于手动 `gs_orbit --execute` 独占相机时仍让 3D 机械臂随关节运动；通过桥接自己的「开始执行」不需要它（桥接会自动暂停/恢复相机）。
 
 ## 面板
 
@@ -90,20 +92,22 @@ bazel build --config=jetson //deploy:armgs
 设备上解压后：
 
 ```sh
-cd armgs-0.0.1
-printf ".js:application/javascript\n.wasm:application/wasm\n.css:text/css\n" > httpd.conf
-busybox httpd -p 8080 -c "$PWD/httpd.conf" -h "$PWD/share/web"
-
-# 另一个终端
+cd ~/Projects/armgs-web
+# 真机：桥接同时提供 WS(8765)、REST、静态页面与 /model，并在 8080 再服务一份静态/API
 node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
   --capture "$PWD/bin/gs_telemetry" --can can1 \
   --joints "$PWD/bin/piper" --urdf "$PWD/share/piper.urdf" \
-  --mesh-base "http://<设备地址>:8080/model/agx_arm_urdf/" --host 0.0.0.0
+  --mesh-base "http://<设备地址>:8765/model/agx_arm_urdf/" \
+  --fps 4 --camera-fps 15 --host 0.0.0.0 --port 8765 \
+  --scene "$PWD/share/scene_dm_nx_doll.json" \
+  --plan-defaults "$PWD/share/plan_defaults_real.json" \
+  --orbit "$PWD/bin/gs_orbit" --captures-dir /home/dev/captures --speed 10 \
+  --web-dir "$PWD/share/web" --http-port 8080
 ```
 
-浏览器访问 `http://设备地址:8080/`，在顶部填入 `ws://设备地址:8765` 后连接。
+浏览器访问 `http://设备地址:8080/` 或 `http://设备地址:8765/`；WS 默认连同级主机 8765。真机页面与 MuJoCo 使用同一套「扫描目标」→「轨迹测试」流程，点选后可直接规划/执行/暂停/回零；详见根 [README 的真机联调一节](../README.md#真机联调dm-nx2026-12-15)。不再需要 busybox httpd。
 
-真机 3D 网格：把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`。实机执行 `gs_orbit --execute` 时相机由它独占，需停完整桥接；若要在执行期间看 3D 关节运动，用上面的 `--no-camera` 模式另起桥接。完整步骤、两轮 24 视角实拍结果与取景调整见根 [README 的真机联调一节](../README.md#真机联调dm-nx2026-12-15)。
+真机 3D 网格：把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`。桥接自己托管静态站点与 `/model/*`，页面在 8080 或 8765 都能加载；从桥接「开始执行」时它会暂停/恢复 `gs_telemetry`，不需要再手动停桥接或另起 `--no-camera`（后者仅用于手动 `gs_orbit --execute`）。执行期间相机显示最近保存视角、点云暂停，3D 机械臂与轨迹继续更新。完整步骤、两轮 24 视角实拍结果与取景调整见根 [README 的真机联调一节](../README.md#真机联调dm-nx2026-12-15)。
 
 注意事项：
 

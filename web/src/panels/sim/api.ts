@@ -1,5 +1,5 @@
 /**
- * MuJoCo 仿真后端 REST 契约（sim/docs/api.md）与面板共用的纯函数。
+ * 控制后端（MuJoCo 仿真或真机）REST 契约（sim/docs/api.md）与面板共用的纯函数。
  * 这里不依赖 React 或浏览器全局，便于单测参数校验与 API 地址推导。
  */
 
@@ -9,6 +9,9 @@ export const CAMERA_REFRESH_MS = 500;
 const STATE_TIMEOUT_MS = 3000;
 const COMMAND_TIMEOUT_MS = 8000;
 const PLAN_TIMEOUT_MS = 15000;
+
+/** 建立 HTTP 连接失败时的统一文案，面板的离线提示也复用该常量。 */
+export const CONNECT_ERROR_MESSAGE = "无法连接控制后端";
 
 export type SimMode =
   | "idle"
@@ -311,9 +314,9 @@ async function request(
       throw error;
     }
     if (timedOut) {
-      throw new ApiError("仿真后端响应超时");
+      throw new ApiError("控制后端响应超时");
     }
-    throw new ApiError("无法连接仿真后端");
+    throw new ApiError(CONNECT_ERROR_MESSAGE);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
@@ -328,7 +331,7 @@ export async function fetchSimState(apiBase: string, signal?: AbortSignal): Prom
     signal,
   );
   if (!response.ok) {
-    throw new ApiError(`仿真后端返回 HTTP ${response.status}`);
+    throw new ApiError(`控制后端返回 HTTP ${response.status}`);
   }
   let raw: unknown;
   try {
@@ -337,7 +340,7 @@ export async function fetchSimState(apiBase: string, signal?: AbortSignal): Prom
     if (signal?.aborted === true) {
       throw error;
     }
-    throw new ApiError("仿真状态响应不是有效 JSON");
+    throw new ApiError("控制状态响应不是有效 JSON");
   }
   return normalizeSimState(raw);
 }
@@ -372,7 +375,7 @@ export async function sendCommand(
   if (ok) {
     return { ok: true, message: str(payload.message) || "命令已执行", error: "" };
   }
-  const fallback = response.ok ? "仿真后端响应格式异常" : `命令失败（HTTP ${response.status}）`;
+  const fallback = response.ok ? "控制后端响应格式异常" : `命令失败（HTTP ${response.status}）`;
   return { ok: false, message: str(payload.message), error: str(payload.error) || fallback };
 }
 
@@ -380,12 +383,12 @@ export async function sendCommand(
 
 export function normalizeSimState(raw: unknown): SimState {
   if (typeof raw !== "object" || raw == undefined || Array.isArray(raw)) {
-    throw new ApiError("仿真状态响应格式异常");
+    throw new ApiError("控制状态响应格式异常");
   }
   const root = raw as Record<string, unknown>;
   const simRaw = record(root.sim);
   if (Object.keys(simRaw).length === 0) {
-    throw new ApiError("仿真状态响应缺少 sim 字段");
+    throw new ApiError("控制状态响应缺少 sim 字段");
   }
 
   const planRaw = record(root.plan);
@@ -726,6 +729,57 @@ export function paramsEqual(a: PlanParams, b: PlanParams | undefined): boolean {
     a.elevations_deg.length === b.elevations_deg.length &&
     a.elevations_deg.every((value, index) => close(value, b.elevations_deg[index]))
   );
+}
+
+export type PlanParamAdoption = {
+  /** 实际生效、应写回表单与配置的规划参数。 */
+  params: PlanParams;
+  /** 是否采纳了服务端 plan.params（要求 plan.valid 为 true 且 params 已给出）。 */
+  adopted: boolean;
+  /** 服务端生效参数与请求参数不同，即后端自动调整过半径/仰角等。 */
+  adjusted: boolean;
+};
+
+/**
+ * 规划完成后决定采纳哪组参数：后端若自动回退到其他半径/仰角，会通过 /api/state
+ * 返回生效的 plan.params；此时以服务端为准，避免表单仍显示不可达的请求值，
+ * 也避免「开始执行」再按旧参数重新规划。服务端未给出有效 plan.params 时保留请求参数。
+ */
+export function adoptEffectivePlanParams(
+  requested: PlanParams,
+  plan: Pick<PlanState, "valid" | "params"> | undefined,
+): PlanParamAdoption {
+  if (plan?.valid === true && plan.params != undefined) {
+    return {
+      params: plan.params,
+      adopted: true,
+      adjusted: !paramsEqual(requested, plan.params),
+    };
+  }
+  return { params: requested, adopted: false, adjusted: false };
+}
+
+/** 规划成功后反馈给用户的文案；后端自动调整参数时带出其说明。 */
+export function planFeedback(message: string, adjusted: boolean): string {
+  const text = message.trim();
+  if (adjusted) {
+    return text !== "" ? `${text}（已采用生效规划参数）` : "已自动调整规划参数并采用";
+  }
+  return text !== "" ? text : "轨迹已规划";
+}
+
+/** 「规划后自动开始」成功时反馈给用户的文案，保留开始命令与调整说明。 */
+export function autoStartFeedback(
+  startMessage: string,
+  planMessage: string,
+  adjusted: boolean,
+): string {
+  const startText = startMessage.trim() !== "" ? startMessage.trim() : "已开始自动采集";
+  if (!adjusted) {
+    return startText;
+  }
+  const note = planMessage.trim() !== "" ? planMessage.trim() : "规划参数已自动调整";
+  return `${startText}（${note}）`;
 }
 
 export function formatParamNumber(value: number): string {

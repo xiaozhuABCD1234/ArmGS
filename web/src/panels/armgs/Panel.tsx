@@ -132,7 +132,7 @@ export function ArmgsPanel({ context }: { context: PanelExtensionContext }): Rea
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }, [result]);
 
-  // 点选结果直接交给轨迹测试面板：先确认仿真 REST 在线，避免真机桥接模式下
+  // 点选结果直接交给轨迹测试面板：先确认控制 REST 在线，避免桥接后端未启动时
   // 误切到一个不可用的面板；坐标不经过 target.json 文件往返。
   const useForTrajectoryTest = useCallback(async () => {
     if (!result || handoff) {
