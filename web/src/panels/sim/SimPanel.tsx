@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
+import { requestPanel, takePendingTarget, type PendingTarget } from "../../app/targetBridge";
 import {
   CAMERA_REFRESH_MS,
   DEFAULT_PLAN_PARAMS,
@@ -62,6 +63,10 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
 
   const [busy, setBusy] = useState<PendingCommand | undefined>(undefined);
   const [feedback, setFeedback] = useState<Feedback | undefined>(undefined);
+  // 由「扫描目标」点选并带入的目标；等状态在线且空闲时自动合并到当前规划参数。
+  const [pendingTarget, setPendingTarget] = useState<PendingTarget | undefined>(() =>
+    takePendingTarget(),
+  );
   const [jogForm, setJogForm] = useState<string[]>(() =>
     Array.from({ length: JOG_JOINT_COUNT }, () => "0"),
   );
@@ -358,6 +363,33 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
     }
   }
 
+  // 点选目标带入后：保留当前半径/层数/扫掠等参数，只替换目标中心并立即规划，
+  // 让「选点 → 轨迹 → 3D 机械臂运动」不需要手工抄坐标。
+  useEffect(() => {
+    if (
+      pendingTarget == undefined ||
+      !online ||
+      state == undefined ||
+      busy != undefined ||
+      !idleLike
+    ) {
+      return;
+    }
+    const base = state.plan.params ?? DEFAULT_PLAN_PARAMS;
+    const next: PlanParams = { ...base, center_m: pendingTarget.center_m };
+    setPendingTarget(undefined);
+    setForm(planParamsToForm(next));
+    setDirty(true);
+    plannedRef.current = next;
+    setFeedback({
+      kind: "ok",
+      text: `已带入点选目标（${next.center_m.map((value) => value.toFixed(3)).join(", ")} m），正在按当前轨迹参数规划…`,
+    });
+    void runPlan(next, false);
+    // runPlan 为组件内函数，不需要作为依赖；状态变化会由 pendingTarget 清空而终止。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingTarget, online, state, busy, idleLike]);
+
   function handlePlanSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (busy != undefined) {
@@ -461,20 +493,32 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
         <header className="armgs-sim-card">
           <div className="armgs-sim-title-row">
             <div className="armgs-sim-title-wrap">
-              <h2 className="armgs-sim-title">MuJoCo 仿真</h2>
-              {robot != undefined && robot.model !== "" && (
-                <span className="armgs-sim-subtitle" title={robot.model}>
-                  {robot.model}
-                </span>
-              )}
+              <h2 className="armgs-sim-title">轨迹规划测试</h2>
+              <span className="armgs-sim-subtitle">
+                MuJoCo 后端
+                {robot != undefined && robot.model !== "" ? ` · ${robot.model}` : ""}
+                {" · "}点选目标 → 规划 → 执行
+              </span>
             </div>
-            <span
-              className={`armgs-sim-conn is-${connection}`}
-              title={`控制 API：${apiBase}`}
-            >
-              <i aria-hidden="true" />
-              {connection === "online" ? "在线" : connection === "connecting" ? "连接中" : "离线"}
-            </span>
+            <div className="armgs-sim-title-actions">
+              <button
+                type="button"
+                className="armgs-sim-btn is-ghost armgs-sim-btn-sm"
+                onClick={() => {
+                  requestPanel("armgs");
+                }}
+                title="切换到扫描目标，用仿真相机的 RGB-D 点选目标中心"
+              >
+                去点选目标
+              </button>
+              <span
+                className={`armgs-sim-conn is-${connection}`}
+                title={`控制 API：${apiBase}`}
+              >
+                <i aria-hidden="true" />
+                {connection === "online" ? "在线" : connection === "connecting" ? "连接中" : "离线"}
+              </span>
+            </div>
           </div>
 
           <div className="armgs-sim-status-row">
@@ -495,6 +539,17 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
           {robot?.ee_xyz_m != undefined && (
             <div className="armgs-sim-ee">末端 {formatMeters(robot.ee_xyz_m)} m</div>
           )}
+          {robotJoints != undefined && robotJoints.length > 0 && (
+            <div className="armgs-sim-joints" title="MuJoCo 实际关节角（弧度），约 5 Hz 刷新">
+              <span className="armgs-sim-joints-label">当前关节</span>
+              {robotJoints.map((value, index) => (
+                <span key={index} className="armgs-sim-joint">
+                  <em>J{index + 1}</em>
+                  {value.toFixed(2)}
+                </span>
+              ))}
+            </div>
+          )}
 
           <div className="armgs-sim-progress">
             <ProgressRow label="航点" value={waypointValue} total={totalWaypoints} tone="mint" />
@@ -514,29 +569,14 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
           ))}
         </div>
 
-        <section className="armgs-sim-card">
-          <div className="armgs-sim-section-head">
-            <h3>实时相机</h3>
-            <span className="armgs-sim-muted">
-              {camera.width} × {camera.height}
-              {online ? " · 实时" : ""}
-            </span>
-          </div>
-          <CameraFeed
-            apiBase={apiBase}
-            online={online}
-            connecting={connection === "connecting"}
-            cameraPath={camera.url}
-            width={camera.width}
-            height={camera.height}
-          />
-        </section>
-
         <form className="armgs-sim-card armgs-sim-form" onSubmit={handlePlanSubmit} noValidate>
           <div className="armgs-sim-section-head">
             <h3>规划参数</h3>
             <span className="armgs-sim-muted">环绕轨迹 · 不移动机械臂</span>
           </div>
+          <p className="armgs-sim-hint">
+            中心可手填，也可在「扫描目标」点选后点「用于轨迹测试」自动带入并按当前参数规划。规划只做 IK/碰撞预检，不移动机械臂。
+          </p>
 
           <div className="armgs-sim-field">
             <span className="armgs-sim-label">
@@ -698,7 +738,7 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
 
         <section className="armgs-sim-card">
           <div className="armgs-sim-section-head">
-            <h3>采集控制</h3>
+            <h3>执行控制</h3>
             <span className="armgs-sim-muted">{controlsHint}</span>
           </div>
           <div className="armgs-sim-btn-row">
@@ -707,9 +747,9 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
               className="armgs-sim-btn is-primary"
               onClick={handleStart}
               disabled={!canStart}
-              title="先移动到首个视角，再按顺序自动拍摄；参数与当前轨迹不一致时会先重新规划"
+              title="按当前轨迹运动并采集：先到首个视角，再依次经过航点、停稳拍摄；参数与轨迹不一致时会先重新规划"
             >
-              {busy === "start" ? "开始中…" : "开始"}
+              {busy === "start" ? "开始中…" : "开始执行"}
             </button>
             <button
               type="button"
@@ -769,6 +809,27 @@ export function SimPanel({ config, saveConfig }: SimPanelProps): React.JSX.Eleme
               {busy === "reset" ? "复位中…" : "复位"}
             </button>
           </div>
+          <p className="armgs-sim-hint">
+            机械臂按当前轨迹做关节空间运动；左侧 3D 面板同步显示 URDF 关节变化、规划轨迹与点云，上方「当前关节」数值也会实时刷新。
+          </p>
+        </section>
+
+        <section className="armgs-sim-card">
+          <div className="armgs-sim-section-head">
+            <h3>实时相机（MuJoCo）</h3>
+            <span className="armgs-sim-muted">
+              {camera.width} × {camera.height}
+              {online ? " · 实时" : ""}
+            </span>
+          </div>
+          <CameraFeed
+            apiBase={apiBase}
+            online={online}
+            connecting={connection === "connecting"}
+            cameraPath={camera.url}
+            width={camera.width}
+            height={camera.height}
+          />
         </section>
 
         <section className="armgs-sim-card">

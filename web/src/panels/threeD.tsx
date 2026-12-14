@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useSnackbar } from "notistack";
+import type { DeepPartial } from "ts-essentials";
 
 import type { PanelExtensionContext } from "@lichtblick/suite";
 import { useCrash } from "@lichtblick/hooks";
@@ -14,7 +15,10 @@ import { useExtensionCatalog } from "@lichtblick/suite-base/context/ExtensionCat
 import { createSyncRoot } from "@lichtblick/suite-base/panels/createSyncRoot";
 import { ThreeDeeRender } from "@lichtblick/suite-base/panels/ThreeDeeRender/ThreeDeeRender";
 import type { InterfaceMode } from "@lichtblick/suite-base/panels/ThreeDeeRender/types";
+import type { SceneExtensionConfig } from "@lichtblick/suite-base/panels/ThreeDeeRender/SceneExtensionConfig";
 import type { SaveConfig } from "@lichtblick/suite-base/types/panels";
+
+import { JointStateAnimator } from "./jointStates";
 
 type AdapterProps = {
   config: Record<string, unknown>;
@@ -33,12 +37,22 @@ function makeAdapter(interfaceMode: InterfaceMode) {
     const { injectedFeatures } = useAppContext();
     const customCameraModels = useExtensionCatalog((state) => state.installedCameraModels);
 
-    const customSceneExtensions = useMemo(() => {
-      if (injectedFeatures == undefined) {
-        return undefined;
-      }
-      return injectedFeatures.availableFeatures[INJECTED_FEATURE_KEYS.customSceneExtensions]
-        ?.customSceneExtensions;
+    // 注册 ArmGS 自己的关节动画扩展；同时保留插件注入的扩展配置。
+    // Lichtblick 自带的 Urdfs 只把 joint_states 显示在设置里，不会驱动 3D 姿态。
+    const customSceneExtensions = useMemo<DeepPartial<SceneExtensionConfig> | undefined>(() => {
+      const injected =
+        injectedFeatures?.availableFeatures[INJECTED_FEATURE_KEYS.customSceneExtensions]
+          ?.customSceneExtensions;
+      return {
+        ...injected,
+        extensionsById: {
+          ...injected?.extensionsById,
+          [JointStateAnimator.extensionId]: {
+            init: (renderer) => new JointStateAnimator(renderer),
+            supportedInterfaceModes: ["3d"],
+          },
+        },
+      };
     }, [injectedFeatures]);
 
     const initPanel = useMemo(

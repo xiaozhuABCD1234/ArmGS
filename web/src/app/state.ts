@@ -19,7 +19,7 @@ export type AppState = {
 
 const STORAGE_KEY = "armgs.viewer.state";
 // 每次调整面板默认配置时递增，旧版本保存的布局会按新默认迁移一次。
-const STATE_VERSION = 3;
+const STATE_VERSION = 4;
 
 /**
  * 3D 面板默认显示桥接反投影出的点云。彩色图仍可在面板设置里重新打开，
@@ -29,10 +29,15 @@ const STATE_VERSION = 3;
 const POINTS_TOPIC = "/armgs/points";
 const PLAN_TOPIC = "/armgs/plan";
 const URDF_TOPIC = "/robot_description";
+// Lichtblick 的 URDF 渲染器按 schema 订阅 sensor_msgs/JointState，但 schema
+// 订阅只有在 config.topics 里显式可见时才会真正下发；漏掉这个配置时，3D 里的
+// 机械臂会一直停在初始姿态，不会跟随仿真/真机的关节变化。
+const JOINTS_TOPIC = "/joint_states";
 const POINTS_CONFIG = { visible: true, colorMode: "rgba-fields", pointSize: 2 };
 const PLAN_CONFIG = { visible: true, colorMode: "rgba-fields", pointSize: 6 };
 const COLOR_CONFIG = { visible: false, planarProjectionFactor: 1 };
 const URDF_CONFIG = { visible: true, displayMode: "visual" };
+const JOINTS_CONFIG = { visible: true };
 /** Lichtblick 默认相机距离 20 米，桌面点云只有一两米，需要单独给一个取景。 */
 function cameraState() {
   return {
@@ -72,6 +77,7 @@ export function defaultState(): AppState {
             [POINTS_TOPIC]: { ...POINTS_CONFIG },
             [PLAN_TOPIC]: { ...PLAN_CONFIG },
             [URDF_TOPIC]: { ...URDF_CONFIG },
+            [JOINTS_TOPIC]: { ...JOINTS_CONFIG },
             "/armgs/color": { ...COLOR_CONFIG },
           },
           // 关掉 TF 标签并缩小坐标轴，避免近距离观察点云时文字和箭头挡住画面。
@@ -97,9 +103,11 @@ export function defaultState(): AppState {
         },
       },
       { id: "armgs", title: "扫描目标", config: {} },
-      { id: "sim", title: "仿真", config: {} },
+      // 面板用于验证轨迹规划与执行，MuJoCo 只是后端；不叫“仿真”避免把
+      // 上位机重心误当成演示播放器。
+      { id: "sim", title: "轨迹测试", config: {} },
     ],
-    activePanel: "sim",
+    activePanel: "armgs",
   };
 }
 
@@ -140,6 +148,7 @@ function migratePanel(panel: PanelState): PanelState {
         [POINTS_TOPIC]: { ...topics[POINTS_TOPIC], ...POINTS_CONFIG },
         [PLAN_TOPIC]: { ...topics[PLAN_TOPIC], ...PLAN_CONFIG },
         [URDF_TOPIC]: { ...topics[URDF_TOPIC], ...URDF_CONFIG },
+        [JOINTS_TOPIC]: { ...topics[JOINTS_TOPIC], ...JOINTS_CONFIG },
         "/armgs/color": { ...topics["/armgs/color"], ...COLOR_CONFIG },
       },
     },
@@ -163,15 +172,22 @@ export function loadState(): AppState {
         title: panel.title ?? panel.id,
         config: panel.config ?? {},
       };
+      if (legacy && normalized.id === "sim") {
+        normalized.title = "轨迹测试";
+      }
       return legacy ? migratePanel(normalized) : normalized;
     });
-    // 旧布局补上 MuJoCo 仿真面板；默认激活仿真，方便直接查看机械臂。
+    // 旧布局补上轨迹测试面板；旧版本默认停在“仿真”的，升级后先落到
+    // “扫描目标”，直接验证点选与 RGB-D，再带入轨迹测试。
     if (legacy && !panels.some((panel) => panel.id === "sim")) {
-      panels.push({ id: "sim", title: "仿真", config: {} });
+      panels.push({ id: "sim", title: "轨迹测试", config: {} });
     }
-    const activePanel = panels.some((panel) => panel.id === parsed.activePanel)
+    let activePanel = panels.some((panel) => panel.id === parsed.activePanel)
       ? (parsed.activePanel as PanelId)
       : panels[0]!.id;
+    if (legacy && activePanel === "sim" && panels.some((panel) => panel.id === "armgs")) {
+      activePanel = "armgs";
+    }
     return {
       version: STATE_VERSION,
       panels,

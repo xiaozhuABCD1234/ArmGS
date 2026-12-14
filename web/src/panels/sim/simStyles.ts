@@ -80,6 +80,14 @@ export const SIM_CSS = `
 .armgs-sim-title-wrap {
   min-width: 0;
 }
+.armgs-sim-title-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .armgs-sim-title {
   margin: 0;
   color: #eef6fd;
@@ -202,6 +210,41 @@ export const SIM_CSS = `
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+.armgs-sim-joints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 7px;
+  color: #9fb3c5;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.armgs-sim-joints-label {
+  margin-right: 2px;
+  color: #7f96aa;
+}
+.armgs-sim-joint {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  padding: 1px 5px;
+  border: 1px solid #223140;
+  border-radius: 4px;
+  background: #0d141b;
+  color: #c8d8e6;
+}
+.armgs-sim-joint em {
+  color: #6f8699;
+  font-style: normal;
+  font-size: 10px;
+}
+.armgs-sim-hint {
+  margin: 0;
+  color: #7f96aa;
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 .armgs-sim-progress {
@@ -606,6 +649,11 @@ export const SIM_CSS = `
 .armgs-sim-btn.is-ghost:hover:not(:disabled) {
   background: #1b2a37;
   color: #dbe7f2;
+}
+.armgs-sim-btn.is-ghost.armgs-sim-btn-sm {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
 }
 .armgs-sim-btn-row {
   display: flex;

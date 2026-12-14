@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelExtensionContext } from "@lichtblick/suite";
 import { createSyncRoot } from "@lichtblick/suite-base/panels/createSyncRoot";
 
+import { publishPendingTarget, requestPanel } from "../../app/targetBridge";
+import { deriveApiBase } from "../sim/api";
 import { Frames, point, target, topics, type Frame, type Pixel } from "./pick";
 import { Preview } from "./preview";
 
@@ -19,6 +21,7 @@ export function ArmgsPanel({ context }: { context: PanelExtensionContext }): Rea
   const [mode, setMode] = useState<Mode>("top");
   const [pixels, setPixels] = useState<Pixel[]>([]);
   const [warning, setWarning] = useState("");
+  const [handoff, setHandoff] = useState(false);
 
   const needed = mode === "top" ? 2 : 1;
 
@@ -128,6 +131,38 @@ export function ArmgsPanel({ context }: { context: PanelExtensionContext }): Rea
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }, [result]);
+
+  // 点选结果直接交给轨迹测试面板：先确认仿真 REST 在线，避免真机桥接模式下
+  // 误切到一个不可用的面板；坐标不经过 target.json 文件往返。
+  const useForTrajectoryTest = useCallback(async () => {
+    if (!result || handoff) {
+      return;
+    }
+    const base = deriveApiBase();
+    setHandoff(true);
+    setWarning("");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const response = await fetch(`${base}/api/health`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      publishPendingTarget({
+        center_m: [result.center_m[0], result.center_m[1], result.center_m[2]],
+        mode: result.mode,
+      });
+      requestPanel("sim");
+    } catch {
+      setWarning(`未连接轨迹测试后端（${base}），无法带入目标`);
+    } finally {
+      clearTimeout(timer);
+      setHandoff(false);
+    }
+  }, [result, handoff]);
 
   return (
     <main style={panelStyle}>
@@ -240,8 +275,31 @@ export function ArmgsPanel({ context }: { context: PanelExtensionContext }): Rea
             }}
           >
             下载 target.json
-          </button>
+            </button>
         </div>
+
+        <button
+          onClick={() => {
+            void useForTrajectoryTest();
+          }}
+          disabled={!result || !!error || handoff}
+          title="把当前目标中心带入「轨迹测试」，按现有参数自动规划并在 3D 中执行"
+          style={{
+            ...buttonStyle,
+            width: "100%",
+            border: 0,
+            background: result ? "#ffd166" : "#344656",
+            color: result ? "#241b05" : "#bfced9",
+            fontWeight: 650,
+          }}
+        >
+          {handoff ? "正在检查轨迹测试后端…" : "用于轨迹测试（带入并规划）"}
+        </button>
+        {result && (
+          <small style={{ color: "#7f96aa" }}>
+            带入后会自动按当前半径/仰角/扫掠参数规划；3D 面板同步显示轨迹与机械臂关节运动。
+          </small>
+        )}
       </div>
     </main>
   );

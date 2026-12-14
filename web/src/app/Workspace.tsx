@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMessagePipeline } from "@lichtblick/suite-base/components/MessagePipeline";
 
 import { updatePanelConfig, type AppState, type PanelId } from "./state";
+import { subscribePanelRequests } from "./targetBridge";
 import type { PanelAdapter, PanelHostProps } from "./PanelHost";
 import PanelHost from "./PanelHost";
 import ConnectionBar from "./ConnectionBar";
@@ -37,6 +38,17 @@ export type WorkspaceProps = {
 
 export default function Workspace({ state, onChange }: WorkspaceProps): React.JSX.Element {
   const [split, setSplit] = useState(68);
+
+  // 扫描目标 → 轨迹测试的工作流切换；由面板通过 targetBridge 发起。
+  useEffect(
+    () =>
+      subscribePanelRequests((panel) => {
+        onChange((previous) =>
+          previous.activePanel === panel ? previous : { ...previous, activePanel: panel },
+        );
+      }),
+    [onChange],
+  );
 
   const panels = useMemo<PanePanel[]>(
     () =>
