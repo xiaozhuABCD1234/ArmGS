@@ -27,6 +27,14 @@ pub struct Pose {
     host_us: u64,
 }
 
+#[derive(Default)]
+#[repr(C)]
+pub struct JointFeedback {
+    values: [f64; 6],
+    can_us: u64,
+    host_us: u64,
+}
+
 fn open_feedback(iface: &str) -> Result<Piper, i32> {
     if iface.is_empty() || iface.len() >= 16 {
         return Err(1);
@@ -60,6 +68,23 @@ fn latest_pose(driver: &Piper) -> Result<Pose, i32> {
     }
     Ok(Pose {
         values: state.end_pose,
+        can_us: state.hardware_timestamp_us,
+        host_us: state.host_rx_mono_us,
+    })
+}
+
+fn latest_joints(driver: &Piper) -> Result<JointFeedback, i32> {
+    let state = driver.get_joint_position();
+    let now = heartbeat::monotonic_micros();
+    if !state.is_fully_valid()
+        || !state.joint_pos.iter().all(|v| v.is_finite())
+        || state.host_rx_mono_us == 0
+        || now.abs_diff(state.host_rx_mono_us) > MAX_FEEDBACK_AGE_US
+    {
+        return Err(3);
+    }
+    Ok(JointFeedback {
+        values: state.joint_pos,
         can_us: state.hardware_timestamp_us,
         host_us: state.host_rx_mono_us,
     })
@@ -114,6 +139,28 @@ pub unsafe extern "C" fn armgs_feedback_pose(handle: *const Piper, out: *mut Pos
         match latest_pose(unsafe { &*handle }) {
             Ok(pose) => {
                 unsafe { out.write(pose) };
+                0
+            }
+            Err(code) => code,
+        }
+    }))
+    .unwrap_or(4)
+}
+
+/// # Safety
+/// The feedback handle must be live and out must point to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn armgs_feedback_joints(
+    handle: *const Piper,
+    out: *mut JointFeedback,
+) -> i32 {
+    if handle.is_null() || out.is_null() {
+        return 1;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match latest_joints(unsafe { &*handle }) {
+            Ok(joints) => {
+                unsafe { out.write(joints) };
                 0
             }
             Err(code) => code,

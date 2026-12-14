@@ -12,6 +12,8 @@ int main() {
     armgs::armgs_motion_close(nullptr);
     if (armgs::armgs_feedback_open(nullptr) || armgs::armgs_feedback_open("")) return 8;
     if (armgs::armgs_feedback_pose(nullptr, &pose) != 1) return 9;
+    armgs::JointFeedback joints{};
+    if (armgs::armgs_feedback_joints(nullptr, &joints) != 1) return 10;
     armgs::armgs_feedback_close(nullptr);
     return 0;
 }

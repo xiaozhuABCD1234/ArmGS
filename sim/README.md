@@ -145,7 +145,7 @@ datasets/sim_YYYYMMDD_HHMMSS/
 - `web/src/app/targetBridge.ts` + `Panel.tsx`：「扫描目标」点选完成后可点「用于轨迹测试（带入并规划）」，通过 sessionStorage 交接中心坐标并切到「轨迹测试」；后者保留当前半径/仰角/扫掠参数、替换中心后自动规划。轨迹测试顶部可「去点选目标」返回。
 - `web/src/app/state.ts`：`PanelId` 增加 `sim`（`STATE_VERSION=4`）；默认激活「扫描目标」；3D 面板订阅 `/armgs/plan`、`/robot_description`、`/armgs/points`，并把 `/joint_states` 设为可见；隐藏 URDF/TF 坐标轴，使用 headlight 与近距离取景；旧配置迁移时补上「轨迹测试」面板与关节话题。
 - `web/src/panels/jointStates.ts`：注册为 3D 场景扩展，按 URDF 的 axis/type 把 `/joint_states` 写入各 link frame 的 offset——**Lichtblick v1.32.0 自带的 Urdfs 只把关节角显示在设置面板里，不写回变换树**，所以只订阅话题机械臂仍不会动；该扩展不改动子模块。
-- 原有真机桥接、3D/图像/扫描目标面板保留；扫描目标与点选元数据格式未变，`target.json` 的 `wrist_matrix` 仍为行主序、与 `handeye.json` 一致。真机桥接当前只发布末端位姿、不发布 `/joint_states`，因此真机模式下 3D 机械臂暂不会随关节运动；仿真模式已完整验证。
+- 原有真机桥接、3D/图像/扫描目标面板保留；扫描目标与点选元数据格式未变，`target.json` 的 `wrist_matrix` 仍为行主序、与 `handeye.json` 一致。真机桥接新增 `--joints`（`piper --joints` → 20 Hz `/joint_states`）与 `--urdf`/`--mesh-base`，3D 机械臂可随真机关节运动；2026-12-15 在 dm-nx 完成静态联调（点选、74 航点预检、URDF 网格与关节流），实机运动待现场确认。`--no-camera` 模式可在 `gs_orbit --execute` 独占相机时继续显示关节。
 
 ## 模型与开源组件
 
@@ -175,7 +175,7 @@ bazel --output_user_root=/tmp/bazel-armgs test //sim:planner_test
 # 上位机类型检查、构建与测试
 npm --prefix web run typecheck
 npm --prefix web run build
-npm --prefix web test     # 41/41 通过；bridge 测试依赖 bazel-bin/gs_orbit，sim_server 测试依赖已构建的 armgs_sim 与 EGL（缺失时自动 skip）
+npm --prefix web test     # 43/43 通过；bridge 测试（6 项）依赖 bazel-bin/gs_orbit，sim_server 测试依赖已构建的 armgs_sim 与 EGL（缺失时自动 skip）
 ```
 
 仿真服务集成测试会实际启动 `armgs_sim`（随机端口），验证 `/armgs/depth`、`/armgs/pick` 广告、RGB-D 点选、`wrist_matrix` 与手眼标定一致、`/joint_states` 广播；点选数学、JPEG/PNG 兼容、目标交接、关节角转欧拉角与面板配置迁移均有单测。
@@ -193,6 +193,6 @@ npm --prefix web test     # 41/41 通过；bridge 测试依赖 bazel-bin/gs_orbi
 9. **3D 默认取景偏下**：当前 3D 相机默认位置使场景集中在视口下半部、上方留白较多；不影响仿真与采集，可按需调整面板相机或后续再调默认值。
 10. **规模与清理**：`datasets/` 不纳入版本库；`--auto` 每次新建目录，需要定期清理或接入制品管理。
 11. **点选目标的可达性仍有边界**：默认仰角 50/60/70 覆盖了当前小黄鸭的默认中心与「顶面+桌面」点选中心（z≈0.074 m），但极偏的目标中心/过大的半径仍可能因 J5 限位被规划器拒绝；此时错误会显示在面板，可调半径、起始/扫掠角或仰角。点选前若机械臂被 jog 到看不到目标的姿态，先回零/复位到观察位，或从轨迹测试点「去点选目标」。
-12. **3D 关节动画的数据来源**：3D 面板已能跟随任意来源的 `/joint_states`；但真机桥接 `web/bridge.mjs` 当前只发末端位姿，不发 `/joint_states`，真机模式下机械臂仍为静态，后续需从 PiPER 反馈补发。
+12. **3D 关节动画的数据来源**：3D 面板跟随任意来源的 `/joint_states`。仿真按 20 Hz 广播；真机由 `piper --joints` + 桥接 `--joints` 发布，配合 `--urdf`/`--mesh-base` 显示机械臂；`--no-camera` 可在相机被 `gs_orbit` 占用时只发关节/URDF。2026-12-15 已在 dm-nx 验证关节流、11 个 DAE 网格加载与当前关节姿态一致；实机低速运动时的 3D 随动仍待现场确认后执行。
 
 后续优先级：P1 真机单场景与独立位姿验证 → 3DGS 训练/评测闭环（见 [feasibility.md](docs/feasibility.md) 第 5、7 节）→ 按需再评估全周覆盖改造与误差注入。

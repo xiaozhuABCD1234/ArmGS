@@ -1,6 +1,6 @@
 # ArmGS
 
-ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈、离线手眼标定和 3DGS 到位自动采集。支持 PiPER 环绕运动采集，尚未实现 3DGS 训练。另提供无实机可跑的 MuJoCo 仿真与 Web 上位机演示（见[下文](#mujoco-仿真与自动采集演示)）。
+ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈、离线手眼标定和 3DGS 到位自动采集。支持 PiPER 环绕运动采集，尚未实现 3DGS 训练。另提供无实机可跑的 MuJoCo 仿真与 Web 上位机演示（见[下文](#mujoco-仿真与自动采集演示)）。2026-12-15 已在 dm-nx 完成真机静态联调（相机、点选、74 航点预检、3D 关节显示），实机低速运动待现场确认。
 
 ## 目录结构
 
@@ -102,10 +102,20 @@ bazel build --config=jetson --repo_env=ARMGS_ORBBEC_ARM64=/absolute/sdk-arm //de
 已配置好 CAN 接口且连接设备时可执行：
 
 ```sh
-bazel run //robots/piper:piper -- --pose can0
+bazel run //robots/piper:piper -- --pose can1
+bazel run //robots/piper:piper -- --joints can1   # 20 Hz JSON 行，供桥接发布 /joint_states
 ```
 
-成功时输出位置（米）、姿态（弧度）、CAN 和主机单调时钟时间戳（微秒）。反馈不完整或过期时返回非零状态。两种时间戳与相机时钟尚未对齐，不能直接作为同步数据集使用。
+`--pose` 输出一次位置（米）、姿态（弧度）、CAN 和主机单调时钟时间戳（微秒）；`--joints` 是持续输出 `{"joints":[...],"can_us":...,"host_us":...}` 的 JSON 行，只读反馈、不发控制帧。反馈不完整或过期时返回非零状态。两种时间戳与相机时钟尚未对齐，不能直接作为同步数据集使用。
+
+**CAN 接口名**：本机 PiPER 走原生 mttcan 时是 `can0`；走 USB-CAN 适配器（`gs_usb`，如 dm-nx 当前实机）时是 `can1`、默认未启用，需要先：
+
+```sh
+sudo ip link set can1 up type can bitrate 1000000
+ip -br link && candump -n 5 can1
+```
+
+下文示例里的 `can0` 可按 `ip -br link` 结果替换成实际接口。
 
 ## 拍摄 3DGS 数据集
 
@@ -133,7 +143,8 @@ git submodule update --init third_party/lichtblick
 bazel build //:gs_telemetry //:gs_orbit
 npm --prefix web ci
 npm --prefix web run build
-npm --prefix web start -- --calibration ../captures/calib/handeye.json --can can0
+npm --prefix web start -- --calibration ../captures/calib/handeye.json --can can1 \
+  --joints "$PWD/bazel-bin/robots/piper/piper" --urdf sim/model/piper.urdf
 ```
 
 用静态服务器托管 `web/dist/`（开发时可用 `npm --prefix web run dev` 访问 `http://127.0.0.1:8090`），在顶部填入桥接地址 `ws://127.0.0.1:8765` 后连接。桥接默认只监听本机，远程使用见 [Web 调试说明](web/README.md)；也可加 `--host 0.0.0.0` 直接连 `ws://设备地址:8765`。保持机械臂和物体静止，首个有效点击冻结对应画面。可在启动参数中追加 `--record pick.mcap`，直接用上位机回放。
@@ -180,13 +191,66 @@ bazel-bin/gs_orbit --calibration captures/calib/handeye.json \
 
 采用 [AgileX piper_sdk 0.6.2](https://pypi.org/project/piper-sdk/0.6.2/) 默认带偏移的改进 DH 参数和仓库所用 piper-sdk-rs 仿真 URDF 关节限位。阻尼最小二乘求解沿用上一点关节角。预检按末端直线和四元数插值，每 3 mm 或 0.01 rad 以内采样，并在关节空间加密至单轴步长不超过 0.01 rad。检查非相邻胶囊体自碰撞及环境碰撞。执行时读取关节反馈，检查实测碰撞和到位关节偏差（每轴 0.035 rad 以内）。
 
-**实机尚未验证。** 核对本机型号、关节零偏、限位和工具坐标系。采样可能遗漏点间碰撞，胶囊体不包含未建模的线缆或夹具，MoveL 控制器实际选解及插值也可能有差异。需独立验证整条路径，包含从当前位置到首点的移动。
+**实机运动尚未验证。** 2026-12-15 已在 dm-nx 上完成相机、CAN 反馈、点选目标、`target.json`、`gs_orbit --target --scene` 74 航点预检与 3D 显示的静态联调（见下节），但本次会话未使能/移动真机；首次实机执行前仍需核对本机型号、关节零偏、限位和工具坐标系。采样可能遗漏点间碰撞，胶囊体不包含未建模的线缆或夹具，MoveL 控制器实际选解及插值也可能有差异。需独立验证整条路径，包含从当前位置到首点的移动。
 
 - 实机执行需要已使能、已设定低速的 CAN MoveL 模式。加 `--setup-mode [PERCENT]` 可由程序请求 CAN 控制并设定速度百分比（默认 10）；不加时程序不改变速度。确保没有其他控制器同时发指令，并准备独立急停。
-- 确认路径后将机械臂定位到首行位姿，使用相同参数并追加 `--execute --can can0 --output captures/orbit01`，去掉 CSV 重定向。执行时重新计算轨迹，不读取修改后的 CSV。起点容差 2 mm 和 0.015 rad。首帧保存成功后开始逐点移动，拍摄时记录实测位姿，输出格式同下节。
+- 确认路径后将机械臂定位到首行位姿，使用相同参数并追加 `--execute --can can1 --output captures/orbit01`（按实际接口替换），去掉 CSV 重定向。执行时重新计算轨迹，不读取修改后的 CSV。起点容差 2 mm 和 0.015 rad。首帧保存成功后开始逐点移动，拍摄时记录实测位姿，输出格式同下节。
 - 没有预先就位时加 `--goto-start`：程序从当前位姿分段直线移动到首点，每步不超过 1.5 cm 和 0.06 rad。首点靠近关节限位、直线接近不可行时改用 `--goto-start-joint`，先切 MoveJ 分步到首点，再切回 MoveL 并做一次到位修正。
 - `--state [CAN]` 打印控制模式、机器人状态、运动状态和当前位姿、关节角，用于排查无法下发指令的原因；`--resume [CAN]` 清除急停或控制器故障，两者都不运动。
 - 反馈过期、状态异常、单点超过 15 秒或 Ctrl-C 时停止下发后续目标。已发送的运动可能继续，程序退出不失能，Ctrl-C 不能替代急停。
+
+## 真机联调（dm-nx，2026-12-15）
+
+设备：Jetson Orin NX（aarch64），Orbbec Gemini 305 走 USB3；PiPER 通过 USB-CAN 适配器（`gs_usb`）接在 `can1`。
+
+**已完成的静态联调**
+
+- **相机**：`gs_telemetry --fps 15` 稳定采样，桥接预览约 2–3 fps 彩色/深度、约 1 Hz 点云；浏览器同时连接时 `gs_telemetry` 仍持续运行。必须让旧桥接/`gs_telemetry` 正常退出再重启，强杀会让相机残留在未关闭状态，下一次打开容易首帧超时。
+- **点选**：上位机点小黄鸭顶面 + 桌面，得到基座中心 `(0.3699, 0.0013, 0.1204)` m，并下载 `target.json`；见 [real_target_pick.png](web/docs/images/real_target_pick.png)。
+- **规划**：同一 `target.json` 以观察位种子（[examples/scene_dm_nx.json](examples/scene_dm_nx.json)）通过 IK/碰撞预检，输出 74 航点。当前机械臂在折叠位，直接以当前关节为种子会报 `joint outside URDF limits`；实机执行应从观察位种子出发并加 `--goto-start-joint`。
+- **3D**：桥接以 `--joints` 发布 20 Hz `/joint_states`、以 `--urdf` + `--mesh-base` 发布 URDF；浏览器加载 11 个 DAE 网格，机械臂姿态与当前关节一致；见 [real_3d_arm.png](web/docs/images/real_3d_arm.png)。
+- **当前机械臂状态**：仍在折叠位、未使能（`enabled_mask=0`、`is_enabled=0`），本次会话未发送任何运动指令。关节空间到首点的胶囊检查未发现桌面/物体碰撞，只在折叠起始段出现保守自碰撞告警（模型包络；实机已处于该姿态）。
+
+**启动命令**（部署目录 `~/Projects/armgs-web`；静态站点 8080，桥接 8765）
+
+```sh
+cd ~/Projects/armgs-web
+printf ".js:application/javascript\n.wasm:application/wasm\n.css:text/css\n" > httpd.conf
+busybox httpd -p 8080 -c "$PWD/httpd.conf" -h "$PWD/share/web"
+
+node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
+  --capture "$PWD/bin/gs_telemetry" --can can1 \
+  --joints "$PWD/bin/piper" --urdf "$PWD/share/piper.urdf" \
+  --mesh-base "http://<设备地址>:8080/model/agx_arm_urdf/" \
+  --fps 4 --camera-fps 15 --host 0.0.0.0
+```
+
+URDF 里的 `package://agx_arm_description/agx_arm_urdf/` 由 `--mesh-base` 指向静态服务器，因此要把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`。`share/bridge.mjs` 是 `npm run build` 的打包产物；设备上还需有带 `--joints` 的 `bin/piper` 和带 `--fps` 的 `bin/gs_telemetry`。
+
+**实机执行步骤**（尚未执行）
+
+1. 停掉完整桥接，确认 `gs_telemetry` 已退出，把相机释放给 `gs_orbit`；两者不能同时打开 G305。
+2. 若希望执行时 3D 仍随关节运动，另起只发布关节/URDF 的桥接（`--no-camera`，不占相机）：
+
+   ```sh
+   node share/bridge.mjs --calibration ~/captures/calib/handeye.json --can can1 \
+     --joints "$PWD/bin/piper" --no-camera --urdf "$PWD/share/piper.urdf" \
+     --mesh-base "http://<设备地址>:8080/model/agx_arm_urdf/" --host 0.0.0.0
+   ```
+
+3. 低速执行；`--setup-mode 10` 会请求使能并切 CAN MoveL，`--goto-start-joint` 先走关节空间到首点，然后按 24 视角/74 航点环绕拍摄：
+
+   ```sh
+   ./bin/gs_orbit --calibration ~/captures/calib/handeye.json \
+     --target ~/Projects/real_target.json \
+     --radius 0.16 --start 158 --sweep 44 --elevation 50 --layer 60 --layer 70 --count 8 \
+     --scene ~/Projects/scene_dm_nx.json \
+     --setup-mode 10 --goto-start-joint --execute --can can1 --output ~/captures/orbit_real01
+   ```
+
+4. 完成后重启完整桥接查看最终姿态与相机；真机臂停在最后一个视角，需要人工/示教回位或再规划。
+
+> 安全：`--setup-mode` 会真实使能机械臂，`--goto-start-joint` 会真实运动；先确认现场无人、急停在手边。本次会话没有执行第 3 步，等现场确认后再做。
 
 ## 3DGS 自动采集
 

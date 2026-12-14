@@ -1,7 +1,10 @@
 import { spawn, execFile } from "node:child_process";
 import { promisify, parseArgs } from "node:util";
 import { readFile, open } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { dirname, join } from "node:path";
 import { decodeIter } from "cbor-x";
 import { encode } from "fast-png";
 import { fileURLToPath } from "node:url";
@@ -30,6 +33,12 @@ const { values: opts } = parseArgs({
     },
     record: { type: "string" },
     urdf: { type: "string" },
+    "mesh-base": { type: "string" },
+    joints: { type: "string" },
+    "no-joints": { type: "boolean" },
+    "no-camera": { type: "boolean" },
+    fps: { type: "string", default: "4" },
+    "camera-fps": { type: "string", default: "15" },
     port: { type: "string", default: "8765" },
     host: { type: "string", default: "127.0.0.1" },
     once: { type: "boolean" },
@@ -38,10 +47,11 @@ const { values: opts } = parseArgs({
 });
 if (opts.help || !opts.calibration || (opts.once && !opts.record)) {
   console.log(
-    "node bridge.mjs --calibration FILE [--view DIR | --capture BIN --can can0] [--urdf FILE] [--host 127.0.0.1] [--port 8765] [--record FILE.mcap [--once]]",
+    "node bridge.mjs --calibration FILE [--view DIR | --capture BIN --can can0] [--urdf FILE] [--mesh-base URL] [--joints BIN] [--no-camera] [--fps 4] [--host 127.0.0.1] [--port 8765] [--record FILE.mcap [--once]]",
   );
   process.exit(opts.help ? 0 : 2);
 }
+if (opts["no-camera"] && (opts.view || opts.once)) throw Error("--no-camera 不能与 --view/--once 同用");
 const cal = JSON.parse(await readFile(opts.calibration, "utf8"));
 if (
   cal.schema !== "armgs.handeye/1" ||
@@ -55,7 +65,39 @@ if (
 )
   throw Error("Expected wrist calibration in metres");
 const wrist = mat4.transpose(mat4.create(), cal.matrix.flat());
-const urdf = opts.urdf ? await readFile(opts.urdf, "utf8") : undefined;
+const urdfRaw = opts.urdf ? await readFile(opts.urdf, "utf8") : undefined;
+// 真机 3D 需要把 URDF 里的 package:// 网格路径换成浏览器可访问的 URL。
+// 未指定 --mesh-base 时保持原文（测试或仅显示连杆时可用）。
+const meshBase = opts["mesh-base"];
+const urdf =
+  urdfRaw === undefined
+    ? undefined
+    : meshBase === undefined
+      ? urdfRaw
+      : urdfRaw.replaceAll(
+          "package://agx_arm_description/agx_arm_urdf/",
+          meshBase.endsWith("/") ? meshBase : meshBase + "/",
+        );
+// /joint_states 的关节反馈进程：默认找采集二进制同目录的 piper，
+// 可用 --joints 指定或 --no-joints 关闭。--once 只记一帧，不启动。
+const jointsBin =
+  opts.once || opts["no-joints"]
+    ? undefined
+    : (opts.joints ??
+      (existsSync(join(dirname(opts.capture), "piper"))
+        ? join(dirname(opts.capture), "piper")
+        : undefined));
+// --no-camera：只发布 URDF 与关节状态。真机执行 gs_orbit --execute 时相机归它独占，
+// 用这个模式让 3D 机械臂仍能实时跟关节运动；点云与彩色图此时不可用。
+const useCamera = !opts["no-camera"];
+if (!useCamera && !jointsBin) throw Error("--no-camera 需要 --joints 或采集二进制旁有 piper");
+const JOINT_NAMES = ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"];
+// 真机 30 fps 采集 + PNG 编码 + 点云 base64 会吃满 Jetson 的一个核，
+// 浏览器观看时还会通过管道反压让 gs_telemetry 丢帧超时。预览默认降到 4 fps；
+// PNG 用 level 0（不压缩）换 CPU：NX 上 848x530 约 38 ms，level 1 要 146 ms。
+// 点云每 2 帧一次。--fps 0 关闭限速。
+const requestedFps = Number(opts.fps);
+const frameIntervalMs = Number.isFinite(requestedFps) && requestedFps > 0 ? 1000 / requestedFps : 0;
 const custom = {
   title: "armgs.PickMetadata",
   type: "object",
@@ -70,12 +112,31 @@ const custom = {
   },
 };
 const topics = {
-  "/armgs/color": schemas.CompressedImage,
-  "/armgs/depth": schemas.RawImage,
-  "/armgs/intrinsics": schemas.CameraCalibration,
-  "/armgs/pick": custom,
-  "/armgs/tf": schemas.FrameTransform,
-  "/armgs/points": schemas.PointCloud,
+  ...(useCamera
+    ? {
+        "/armgs/color": schemas.CompressedImage,
+        "/armgs/depth": schemas.RawImage,
+        "/armgs/intrinsics": schemas.CameraCalibration,
+        "/armgs/pick": custom,
+        "/armgs/tf": schemas.FrameTransform,
+        "/armgs/points": schemas.PointCloud,
+      }
+    : {}),
+  ...(jointsBin
+    ? {
+        "/joint_states": {
+          title: "sensor_msgs/JointState",
+          type: "object",
+          properties: {
+            timestamp: schemas.RawImage.properties.timestamp,
+            name: { type: "array", items: { type: "string" } },
+            position: { type: "array", items: { type: "number" } },
+            velocity: { type: "array", items: { type: "number" } },
+            effort: { type: "array", items: { type: "number" } },
+          },
+        },
+      }
+    : {}),
   ...(urdf
     ? {
         "/robot_description": {
@@ -231,7 +292,7 @@ function messages(c, p, rgb, depth, includePoints = true) {
   const [x, y, z, w] = mat4.getRotation(quat.create(), base);
   const png = encode(
     { width, height, data: rgb, channels: 3, depth: 8 },
-    { zlib: { level: 1 } },
+    { zlib: { level: 0 } },
   );
   return {
     "/armgs/color": { format: "png", data: Buffer.from(png).toString("base64") },
@@ -271,7 +332,7 @@ function messages(c, p, rgb, depth, includePoints = true) {
     ...(urdf ? { "/robot_description": { data: urdf } } : {}),
   };
 }
-let child;
+let child, jointChild;
 /**
  * 采集进程遇到偶发失败会自己退出（CAN 反馈缺失、首帧未对齐等）。
  * 这里把它看护起来：只要不是主动停止，就重启并继续输出，
@@ -279,9 +340,8 @@ let child;
  */
 async function* live() {
   let failures = 0;
-  let sample = 0;
   while (!stop) {
-    child = spawn(opts.capture, ["--can", opts.can], {
+    child = spawn(opts.capture, ["--can", opts.can, "--fps", opts["camera-fps"]], {
       stdio: ["ignore", "pipe", "inherit"],
     });
     let failure;
@@ -293,13 +353,13 @@ async function* live() {
         mapsAsObjects: true,
       })) {
         failures = 0;
-        yield messages(
+        // 编码留给主循环在限速之后做，丢弃的帧不编码 PNG 和点云。
+        yield {
           camera,
           pose,
-          Buffer.from(rgb),
-          Buffer.from(depth),
-          sample++ % POINT_EVERY === 0,
-        );
+          rgb: Buffer.from(rgb),
+          depth: Buffer.from(depth),
+        };
       }
     } catch (err) {
       // 采集进程被中断时最后一条 CBOR 可能不完整，按「流中断」处理并重启。
@@ -313,7 +373,47 @@ async function* live() {
     await delay(1000);
   }
 }
-const source = live();
+/**
+ * 关节反馈独立于相机：机械臂运动时 gs_telemetry 会按“非静止”丢弃 RGB-D 帧，
+ * 不能靠相机帧顺带更新 3D 姿态，否则执行轨迹时机械臂会在 3D 里停住。
+ */
+async function* liveJoints() {
+  let failures = 0;
+  while (!stop) {
+    jointChild = spawn(jointsBin, ["--joints", opts.can], {
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    let failure;
+    jointChild.on("error", (err) => {
+      failure = err;
+    });
+    try {
+      const lines = createInterface({ input: jointChild.stdout });
+      for await (const line of lines) {
+        if (stop) return;
+        let sample;
+        try {
+          sample = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        const q = sample?.joints;
+        if (!Array.isArray(q) || q.length !== 6 || !q.every(Number.isFinite)) continue;
+        failures = 0;
+        yield q;
+      }
+    } catch (err) {
+      if (stop) return;
+      console.error("关节流中断:", err?.message ?? err);
+    }
+    if (stop) return;
+    if (failure) throw failure;
+    if (++failures > 5) throw Error("Joint feedback keeps stopping");
+    console.error("关节反馈进程退出，1 秒后重启");
+    await delay(1000);
+  }
+}
+const source = useCamera ? live() : undefined;
 const session = { name: "ArmGS", sessionId: new Date().toISOString() };
 const negotiator = new FoxgloveServer(session);
 const clients = new Map();
@@ -324,13 +424,46 @@ const channels = new Map();
 let ws,
   stop = false,
   started = false;
+let recordSequence = 0;
+let recordChain = Promise.resolve();
+let jointsTask;
+/** MCAP 写入串行化：RGB-D 主循环与 20 Hz 关节流可能同时调用 writer。 */
+function record(topic, time, data) {
+  if (!writer) return;
+  const { channelId } = channels.get(topic);
+  const sequence = recordSequence++;
+  recordChain = recordChain
+    .then(() =>
+      writer.addMessage({ channelId, sequence, logTime: time, publishTime: time, data }),
+    )
+    .catch((err) => console.error("MCAP 写入失败:", err?.message ?? err));
+}
+/** 当前能接收大帧的观看者；慢客户端跳过整组帧，避免拖垮桥接。 */
+function readyPeers() {
+  const ready = [];
+  for (const [client, peer] of clients) {
+    if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024) {
+      ready.push(peer);
+    }
+  }
+  return ready;
+}
+/** 等采集/关节子进程真正退出再让桥接退出，避免重启时相机仍被旧进程占用。 */
+async function stopChild(proc) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = once(proc, "exit");
+  proc.kill();
+  await Promise.race([exited, delay(3000)]);
+}
 process.on("SIGINT", () => {
   stop = true;
   child?.kill();
+  jointChild?.kill();
 });
 process.on("SIGTERM", () => {
   stop = true;
   child?.kill();
+  jointChild?.kill();
 });
 try {
   if (writer) {
@@ -392,22 +525,59 @@ try {
       console.log(`Lichtblick ws://${shown}:${port}`);
     });
   }
+  if (jointsBin) {
+    jointsTask = (async () => {
+      for await (const joints of liveJoints()) {
+        const ms = Date.now(),
+          time = BigInt(ms) * 1000000n;
+        const timestamp = {
+          sec: Math.floor(ms / 1000),
+          nsec: (ms % 1000) * 1000000,
+        };
+        const data = Buffer.from(
+          JSON.stringify({ timestamp, name: JOINT_NAMES, position: joints }),
+        );
+        for (const [client, { server, ids }] of clients) {
+          if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024) {
+            server.sendMessage(ids.get("/joint_states"), time, data);
+          }
+        }
+        record("/joint_states", time, data);
+      }
+    })().catch((err) => console.error("关节流失败:", err?.message ?? err));
+  }
+  if (!useCamera) {
+    // 关节流在 jointsTask 里持续发布；这里只保持进程与 WebSocket 存活。
+    while (!stop) await delay(200);
+  }
   let sequence = 0,
+    lastFrame = 0,
+    pointFrame = 0,
     still;
-  while (!stop) {
-    const frame =
-      still ??
-      (opts.view ? await snapshot(opts.view) : (await source.next()).value);
+  while (useCamera && !stop) {
+    let frame;
+    if (still) {
+      frame = still;
+    } else if (opts.view) {
+      frame = await snapshot(opts.view);
+      still = frame;
+    } else {
+      const next = await source.next();
+      if (stop || next.done) break;
+      // 限速只作用于 live 帧；先丢弃再编码/发布，避免反压真机采集进程。
+      if (!opts.once && frameIntervalMs > 0 && Date.now() - lastFrame < frameIntervalMs) {
+        continue;
+      }
+      // 没有观看者也没有录制任务时连 PNG / 点云都不做。
+      if (!opts.once && readyPeers().length === 0 && !writer) continue;
+      const { camera, pose, rgb, depth } = next.value;
+      frame = messages(camera, pose, rgb, depth, pointFrame++ % POINT_EVERY === 0);
+      lastFrame = Date.now();
+    }
     if (stop) break;
-    if (opts.view) still = frame;
     // Decide once per RGB-D group. Slow viewers skip complete groups without
     // affecting the MCAP writer or forcing other viewers to reconnect.
-    const ready = [];
-    for (const [client, peer] of clients) {
-      if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024) {
-        ready.push(peer);
-      }
-    }
+    const ready = readyPeers();
     const ms = Date.now(),
       time = BigInt(ms) * 1000000n;
     const timestamp = {
@@ -415,7 +585,6 @@ try {
       nsec: (ms % 1000) * 1000000,
     };
     for (const [topic, msg] of Object.entries(frame)) {
-      const { channelId } = channels.get(topic);
       const data = Buffer.from(
         JSON.stringify(
           topic === "/robot_description"
@@ -434,24 +603,20 @@ try {
         ),
       );
       for (const { server, ids } of ready) server.sendMessage(ids.get(topic), time, data);
-      if (writer && (!still || sequence === 0))
-        await writer.addMessage({
-          channelId,
-          sequence,
-          logTime: time,
-          publishTime: time,
-          data,
-        });
+      if (writer && (!still || sequence === 0)) record(topic, time, data);
     }
     if (opts.once) break;
     ++sequence;
     if (still) await delay(1000);
   }
 } finally {
-  child?.kill();
+  stop = true;
   ws?.clients.forEach((c) => c.terminate());
   ws?.close();
   try {
+    await Promise.all([stopChild(child), stopChild(jointChild)]);
+    await jointsTask?.catch(() => {});
+    await recordChain;
     if (started) await writer.end();
   } finally {
     await file?.close();

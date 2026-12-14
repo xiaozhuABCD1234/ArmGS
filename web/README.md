@@ -49,17 +49,27 @@ npm test             # 桥接、面板、点选数学、目标交接、关节动
 
 `npm ci` 会通过 `postinstall` 在子模块目录下建立指向本项目 `node_modules` 的软链接，这样 TypeScript 与 esbuild 才能按标准 Node 规则解析 Lichtblick 源码里的裸导入。
 
-桥接程序与之前一致：
+桥接程序：
 
 ```sh
-npm start -- --calibration ../captures/calib/handeye.json --can can0 [--host 0.0.0.0] --record pick.mcap
+npm start -- --calibration ../captures/calib/handeye.json --can can1 \
+  --joints "$PWD/bazel-bin/robots/piper/piper" --urdf ../sim/model/piper.urdf \
+  [--host 0.0.0.0] --record pick.mcap
 ```
 
 打开上位机后，顶部填入桥接地址（默认 `ws://127.0.0.1:8765`）并连接。
 
+常用参数：
+
+- `--can`：PiPER 的 SocketCAN 接口；原生 mttcan 为 `can0`，USB-CAN 适配器（`gs_usb`）为 `can1`，先用 `ip -br link` 确认。
+- `--joints BIN`：启动 `piper --joints --can ...`，以 20 Hz 发布 `/joint_states`。缺省自动查找 `--capture` 同目录的 `piper`；`--no-joints` 关闭。
+- `--urdf FILE` / `--mesh-base URL`：发布 `/robot_description` 并重写 `package://agx_arm_description/agx_arm_urdf/`。真机 3D 需把 `sim/model/agx_arm_urdf` 放到静态服务器的 `/model/agx_arm_urdf/` 下，并传 `--mesh-base http://<设备>:8080/model/agx_arm_urdf/`。
+- `--fps`（默认 4）与 `--camera-fps`（默认 15）：真机预览限速。NX 上 30 fps 相机再加 PNG/点云编码会反压采集进程，导致丢帧/超时；PNG 使用 level 0 换 CPU，点云每 2 帧一次。
+- `--no-camera`：只发布 URDF 与关节状态，不打开相机。用于 `gs_orbit --execute` 独占相机时仍让 3D 机械臂随关节运动。
+
 ## 面板
 
-- **3D**：Lichtblick 原生 3D 渲染，用于查看点云、TF、网格与规划轨迹。默认显示桥接从对齐深度反投影出的基座系点云；相机彩色图平面默认关闭，可在面板设置中重新打开，此时 `planarProjectionFactor` 已设为 1，避免 Lichtblick 默认球面投影把画面显示成曲面。3D 默认取景对准基座前方约 0.22 米、高约 0.20 米处（相机距离 1.45），使用深色背景与 headlight 光照，并关闭 TF 标签、缩小坐标轴。仿真服务还会默认显示 URDF、规划轨迹与 `/robot_description`；`/joint_states` 由 ArmGS 关节扩展驱动 URDF 实时运动。
+- **3D**：Lichtblick 原生 3D 渲染，用于查看点云、TF、网格与规划轨迹。默认显示桥接从对齐深度反投影出的基座系点云；相机彩色图平面默认关闭，可在面板设置中重新打开，此时 `planarProjectionFactor` 已设为 1，避免 Lichtblick 默认球面投影把画面显示成曲面。3D 默认取景对准基座前方约 0.22 米、高约 0.20 米处（相机距离 1.45），使用深色背景与 headlight 光照，并关闭 TF 标签、缩小坐标轴。仿真会默认显示 URDF、规划轨迹与 `/robot_description`；真机桥接在传 `--urdf`、`--mesh-base` 后同样显示机械臂，`/joint_states` 由 ArmGS 关节扩展驱动 URDF 实时运动（未传 `--joints`/`--urdf` 时仍为静态）。
 - **图像**：同一渲染内核的图像模式。
 - **扫描目标**：ArmGS 点选面板。首个有效点击冻结当前帧；顶面模式依次点击物体顶面中心与旁边桌面，表面模式点一次；核对基座坐标后下载 `target.json`，或点「用于轨迹测试（带入并规划）」把中心交给轨迹测试面板。点选同时接受 PNG（真机桥接）与 JPEG（仿真）压缩图，要求 color/depth/intrinsics/pick 四路同时间戳；`wrist_matrix` 为行主序，与 `handeye.json` 一致。右键、Esc 或拖动回放时间轴都会清空选择。
 - **轨迹测试**：对接 `sim/` 的 MuJoCo 仿真服务，用于验证轨迹规划与执行，而不是单独的“仿真演示”。通过 `GET /api/state` 轮询状态、`POST /api/command` 发送规划/开始执行/暂停/继续/停止/回零/复位/点动；展示规划可达性、当前关节角与末端位置、实时相机、已拍缩略图与残差。点选目标带入后会自动按当前半径/仰角/扫掠参数规划；规划只做 IK/碰撞预检，点「开始执行」才运动。它**不走桥接**，需要 `armgs_sim --serve` 同时提供 `web/dist`、REST 与 Foxglove WS；若页面由 `npm run dev`（8090）提供，面板按 `?api=`、`?connect=` 或 `http://<hostname>:8765` 推导后端地址。真机桥接模式下该面板会显示未连接，请切到「扫描目标」。
@@ -86,10 +96,14 @@ busybox httpd -p 8080 -c "$PWD/httpd.conf" -h "$PWD/share/web"
 
 # 另一个终端
 node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
-  --capture "$PWD/bin/gs_telemetry" --can can0 --host 0.0.0.0
+  --capture "$PWD/bin/gs_telemetry" --can can1 \
+  --joints "$PWD/bin/piper" --urdf "$PWD/share/piper.urdf" \
+  --mesh-base "http://<设备地址>:8080/model/agx_arm_urdf/" --host 0.0.0.0
 ```
 
 浏览器访问 `http://设备地址:8080/`，在顶部填入 `ws://设备地址:8765` 后连接。
+
+真机 3D 网格：把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`。实机执行 `gs_orbit --execute` 时相机由它独占，需停完整桥接；若要在执行期间看 3D 关节运动，用上面的 `--no-camera` 模式另起桥接。完整步骤与本次 dm-nx 实测见根 [README 的真机联调一节](../README.md#真机联调dm-nx2026-12-15)。
 
 注意事项：
 
@@ -107,13 +121,13 @@ node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
 | /armgs/tf | foxglove.FrameTransform，base 到 camera | 桥接 / 仿真 |
 | /armgs/points | foxglove.PointCloud，基座系 XYZ + RGBA。桥接按 2 像素抽稀、每 2 帧发布一次，深度限制 0.05–3 米；仿真发布当前视角点云 | 桥接 / 仿真 |
 | /armgs/pick | armgs.PickMetadata；`mm_per_unit`、`wrist`（行主序）与 `base_camera`（列主序） | 桥接 / 仿真 |
-| /robot_description | std_msgs/String，可选；仿真按连接 Host 把网格 URL 改写为 `http://<host>/model/...` | 桥接 / 仿真 |
-| /joint_states | sensor_msgs/JointState，6 关节弧度；3D 关节扩展据此驱动 URDF | 仿真 |
+| /robot_description | std_msgs/String，可选；仿真按连接 Host 把网格 URL 改写为 `http://<host>/model/...`；真机按 `--mesh-base` 改写 | 桥接 / 仿真 |
+| /joint_states | sensor_msgs/JointState，6 关节弧度；3D 关节扩展据此驱动 URDF | 桥接（`--joints`，20 Hz）/ 仿真 |
 | /armgs/plan | foxglove.PointCloud，规划轨迹采样点（拍摄点绿色、路径点琥珀色） | 仿真 |
 
 只有图像、深度、内参和点选元数据具有相同的桥接时间戳时才允许点选。按针孔模型近似，未校正畸变；中心像素无效或 5×5 邻域一致性不足时拒绝点选。
 
-仿真在 3D 面板中按 50 ms（20 Hz）广播关节角，RGB-D 与点选元数据随新相机帧（约 6 Hz）一起发送，点云约 480 ms 更新；真机桥接当前不发布 `/joint_states`，因此真机模式下 3D 机械臂仍为静态。
+仿真在 3D 面板中按 50 ms（20 Hz）广播关节角，RGB-D 与点选元数据随新相机帧（约 6 Hz）一起发送，点云约 480 ms 更新。真机桥接由独立的 `piper --joints` 进程以 20 Hz 写 `/joint_states`；RGB-D 预览默认 4 fps（相机 15 fps）、点云每 2 帧一次。负载高时实测关节流约 13 Hz、彩色约 2–3 fps；只开 `--no-camera` 时稳定 20 Hz。
 
 仿真服务的 REST、WebSocket 与静态站点同占 8765 端口；真机桥接也默认使用 8765，因此同一端口不要同时启动两者。仿真接口字段见 [sim/docs/api.md](../sim/docs/api.md)。
 

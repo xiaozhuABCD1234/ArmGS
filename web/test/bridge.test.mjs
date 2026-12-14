@@ -353,3 +353,210 @@ test("bridge listens on the host given by --host", { timeout: 15000 }, async (t)
   });
   assert.equal((await topics).includes("/armgs/color"), true);
 });
+
+test("真机关节流发布 /joint_states 并改写 URDF 网格地址", { timeout: 15000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "armgs-joints-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const write = (name, data) => writeFile(join(dir, name), data);
+  const width = 20,
+    height = 10;
+  const source = join(dir, "camera"),
+    joints = join(dir, "joints"),
+    cal = join(dir, "cal.json"),
+    urdf = join(dir, "test.urdf"),
+    record = join(dir, "live.mcap");
+  const sample = new Encoder({ useRecords: false, mapsAsObjects: true }).encode({
+    camera: {
+      width,
+      height,
+      fx: 300,
+      fy: 300,
+      cx: 160,
+      cy: 120,
+      color_us: 1,
+      depth_us: 1,
+      mm_per_unit: 1,
+    },
+    pose: { x_m: 0, y_m: 0, z_m: 0, rx_rad: 0, ry_rad: 0, rz_rad: 0, host_us: 1 },
+    rgb: Buffer.alloc(width * height * 3, 24),
+    depth: Buffer.alloc(width * height * 2, 1),
+  });
+  await write("sample", sample);
+  await writeFile(source, '#!/bin/sh\ncat "$(dirname "$0")/sample"\n');
+  await chmod(source, 0o755);
+  // 模拟 piper --joints：持续输出 6 关节 JSON 行；桥接只读取 stdout。
+  await writeFile(
+    joints,
+    '#!/bin/sh\nwhile true; do echo \'{"joints":[0.1,0.2,-0.3,0.4,0.5,0.6],"can_us":123,"host_us":456}\'; sleep 0.05; done\n',
+  );
+  await chmod(joints, 0o755);
+  await write(
+    "test.urdf",
+    '<robot name="test"><link name="base"><visual><geometry><mesh filename="package://agx_arm_description/agx_arm_urdf/foo.dae"/></geometry></visual></link></robot>',
+  );
+  await write(
+    "cal.json",
+    JSON.stringify({
+      schema: "armgs.handeye/1",
+      mount: "wrist",
+      parent_frame: "ee",
+      child_frame: "camera",
+      units: "m",
+      row_major: true,
+      matrix: [
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 0, 1, 0],
+        [0, 0, 0, 1],
+      ],
+    }),
+  );
+  const child = spawn(
+    process.execPath,
+    [
+      "bridge.mjs",
+      "--port",
+      "0",
+      "--capture",
+      source,
+      "--can",
+      "can0",
+      "--joints",
+      joints,
+      "--urdf",
+      urdf,
+      "--mesh-base",
+      "http://device:8080/model/agx_arm_urdf/",
+      "--calibration",
+      cal,
+      "--record",
+      record,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  t.after(() => child.kill("SIGKILL"));
+  const [line] = await once(child.stdout, "data");
+  const ws = new WebSocket(
+    String(line).trim().split(" ").at(-1),
+    protocol.FoxgloveClient.SUPPORTED_SUBPROTOCOL,
+  );
+  t.after(() => ws.terminate());
+  const client = new protocol.FoxgloveClient({ ws });
+  const ids = new Map();
+  const jointsMessages = [];
+  let robot;
+  let colorCount = 0;
+  client.on("advertise", (channels) => {
+    for (const c of channels) ids.set(client.subscribe(c.id), c.topic);
+  });
+  client.on("error", () => {});
+  client.on("message", (msg) => {
+    const topic = ids.get(msg.subscriptionId);
+    if (topic === "/joint_states") jointsMessages.push(JSON.parse(new TextDecoder().decode(msg.data)));
+    if (topic === "/robot_description") robot = JSON.parse(new TextDecoder().decode(msg.data));
+    if (topic === "/armgs/color") colorCount++;
+  });
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline && (jointsMessages.length < 3 || colorCount < 1)) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(jointsMessages.length >= 3, "应持续收到 /joint_states");
+  assert.ok(colorCount >= 1, "应同时收到 RGB-D 帧");
+  const jointsMessage = jointsMessages[0];
+  assert.deepEqual(jointsMessage.name, ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]);
+  assert.deepEqual(jointsMessage.position, [0.1, 0.2, -0.3, 0.4, 0.5, 0.6]);
+  assert.ok(jointsMessage.timestamp.sec > 0);
+  assert.match(robot.data, /http:\/\/device:8080\/model\/agx_arm_urdf\/foo\.dae/);
+  const exited = once(child, "exit");
+  child.kill("SIGINT");
+  assert.equal((await exited)[0], 0);
+  const reader = new McapStreamReader();
+  reader.append(await readFile(record));
+  const topics = new Set();
+  let recordedJoints = 0;
+  for (let r; (r = reader.nextRecord());) {
+    if (r.type === "Channel") topics.add(r.topic);
+    if (r.type === "Message" && topics.has("/joint_states")) {
+      const msg = JSON.parse(new TextDecoder().decode(r.data));
+      if (msg.name?.length === 6) recordedJoints++;
+    }
+  }
+  assert.ok(topics.has("/joint_states"));
+  assert.ok(recordedJoints >= 1, "关节状态应写入 MCAP");
+});
+
+test("--no-camera 只发布 URDF 与关节状态", { timeout: 10000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "armgs-joints-only-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cal = join(dir, "cal.json"),
+    joints = join(dir, "joints"),
+    urdf = join(dir, "test.urdf");
+  await writeFile(
+    cal,
+    JSON.stringify({
+      schema: "armgs.handeye/1",
+      mount: "wrist",
+      parent_frame: "ee",
+      child_frame: "camera",
+      units: "m",
+      row_major: true,
+      matrix: [
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 0, 1, 0],
+        [0, 0, 0, 1],
+      ],
+    }),
+  );
+  await writeFile(
+    joints,
+    '#!/bin/sh\nwhile true; do echo \'{"joints":[0.1,0.2,-0.3,0.4,0.5,0.6],"can_us":1,"host_us":2}\'; sleep 0.05; done\n',
+  );
+  await chmod(joints, 0o755);
+  await writeFile(urdf, '<robot name="test"><link name="base"/></robot>');
+  const child = spawn(
+    process.execPath,
+    [
+      "bridge.mjs",
+      "--port",
+      "0",
+      "--calibration",
+      cal,
+      "--joints",
+      joints,
+      "--no-camera",
+      "--urdf",
+      urdf,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  t.after(() => child.kill("SIGKILL"));
+  const [line] = await once(child.stdout, "data");
+  const ws = new WebSocket(
+    String(line).trim().split(" ").at(-1),
+    protocol.FoxgloveClient.SUPPORTED_SUBPROTOCOL,
+  );
+  t.after(() => ws.terminate());
+  const client = new protocol.FoxgloveClient({ ws });
+  const advertised = [];
+  const ids = new Map();
+  let jointsCount = 0;
+  client.on("advertise", (channels) => {
+    for (const c of channels) {
+      advertised.push(c.topic);
+      ids.set(client.subscribe(c.id), c.topic);
+    }
+  });
+  client.on("message", (msg) => {
+    if (ids.get(msg.subscriptionId) === "/joint_states") jointsCount++;
+  });
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && jointsCount < 2) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(advertised.sort(), ["/joint_states", "/robot_description"]);
+  assert.ok(jointsCount >= 2, "应持续收到关节状态");
+  const exited = once(child, "exit");
+  child.kill("SIGINT");
+  assert.equal((await exited)[0], 0);
+});
