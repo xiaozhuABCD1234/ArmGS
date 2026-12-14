@@ -213,6 +213,16 @@ bazel-bin/gs_orbit --calibration captures/calib/handeye.json \
 - **结束后状态**：已重启完整桥接（相机+关节+URDF），相机/点云/3D 正常（[real_final.png](web/docs/images/real_final.png)）。机械臂仍使能、停在 `orbit_real02` 最后一个视角（仰角 56°、方位 202°），`robot_status=0`、无故障；没有自动回零命令，需人工/示教回位或另规划。
 - **上位机完整闭环（`real_20261215_012743`，最终验证）**：玩偶被放回支架但位置已变后，在浏览器里用「表面点」点选玩偶，中心 `(0.4642, -0.0594, 0.1706)` m；点「用于轨迹测试」后按默认参数 `radius 0.16`、仰角 `42/50/58°`、`8×3=24` 视角、起始 158°、扫掠 44° 规划出 72 航点（无自动回退）。点「开始执行」后 72/72 航点、24/24 视角保存，约 1 分 45 秒；残差 0.15–0.50 mm / 0.02–0.15°，`transforms.json` 24 帧文件齐全，数据在 `~/captures/real_20261215_012743`；浏览器无 4xx/5xx 与控制台错误。随后点「回零」，`Home: direct` 直达观察位 `seed_rad`，模式回空闲。**首次尝试暴露并修复的问题**：关节空间接近时某步 J4 目标仅 0.0042 rad，实测停在 0.000（舵机死区），PiPER 的 `motion_status` 保持 1（未到达）；`gs_orbit` 把它当作“仍在运动”等待 20 秒后误报 `joint approach stalled`，机械臂停住且未碰撞。修复后按实测关节/位姿误差判断到位，并用“关节静止约 120 ms”区分未到达与仍在运动；`armgs_move_linear` 也接受已停稳的 `motion_status=1`。重部署后从停住的中间位姿直接再次「开始执行」即完成整条轨迹。**未逐项验证**：真机上的暂停/继续/停止与手动摆位本轮未单独点过（相关桥接逻辑已在 fake `gs_orbit` 单测和本地 UI 流程覆盖）；异常急停恢复、其他场景仍需现场验证。
 
+![真机上位机：点选玩偶表面点后规划 24 视角 / 72 航点](web/docs/images/real_ui_plan.png)
+
+![真机执行中 12/24：3D 随真实关节运动，轨迹点与进度同步更新](web/docs/images/real_ui_exec_mid.png)
+
+![真机采集完成 24/24：数据集目录、缩略图与残差](web/docs/images/real_ui_done.png)
+
+![真机回零到观察位：模式空闲、相机恢复实时](web/docs/images/real_ui_home.png)
+
+![本次实拍单帧（视角 13）](web/docs/images/real_ui_view13.png)
+
 ![两轮取景对比：上为首轮 orbit_real01（头部被裁），下为重构图的 orbit_real02](web/docs/images/real_orbit_compare.png)
 
 ![重构图的单帧：玩偶正脸、身体、腿与支架](web/docs/images/real_orbit_view.png)
