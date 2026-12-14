@@ -63,13 +63,13 @@ npm start -- --calibration ../captures/calib/handeye.json --can can1 \
 
 - `--can`：PiPER 的 SocketCAN 接口；原生 mttcan 为 `can0`，USB-CAN 适配器（`gs_usb`）为 `can1`，先用 `ip -br link` 确认。
 - `--joints BIN`：启动 `piper --joints --can ...`，以 20 Hz 发布 `/joint_states`。缺省自动查找 `--capture` 同目录的 `piper`；`--no-joints` 关闭。
-- `--urdf FILE` / `--mesh-base URL`：发布 `/robot_description` 并重写 `package://agx_arm_description/agx_arm_urdf/`。真机 3D 需把 `sim/model/agx_arm_urdf` 放到静态服务器的 `/model/agx_arm_urdf/` 下，并传 `--mesh-base http://<设备>:8080/model/agx_arm_urdf/`。
+- `--urdf FILE` / `--mesh-base URL`：发布 `/robot_description` 并重写 `package://agx_arm_description/agx_arm_urdf/`。真机 3D 需把 `sim/model/agx_arm_urdf` 放到静态服务器的 `/model/agx_arm_urdf/` 下，并传 `--mesh-base http://<设备>:8080/model/agx_arm_urdf/`。带相机时 URDF 随帧发布；`--no-camera` 时每秒向已连接观看者重发一次（否则 3D 只看到话题声明、不加载机械臂）。
 - `--fps`（默认 4）与 `--camera-fps`（默认 15）：真机预览限速。NX 上 30 fps 相机再加 PNG/点云编码会反压采集进程，导致丢帧/超时；PNG 使用 level 0 换 CPU，点云每 2 帧一次。
-- `--no-camera`：只发布 URDF 与关节状态，不打开相机。用于 `gs_orbit --execute` 独占相机时仍让 3D 机械臂随关节运动。
+- `--no-camera`：只发布 URDF 与关节状态，不打开相机。用于 `gs_orbit --execute` 独占相机时仍让 3D 机械臂随关节运动；已在 dm-nx 真机低速拍摄中验证。
 
 ## 面板
 
-- **3D**：Lichtblick 原生 3D 渲染，用于查看点云、TF、网格与规划轨迹。默认显示桥接从对齐深度反投影出的基座系点云；相机彩色图平面默认关闭，可在面板设置中重新打开，此时 `planarProjectionFactor` 已设为 1，避免 Lichtblick 默认球面投影把画面显示成曲面。3D 默认取景对准基座前方约 0.22 米、高约 0.20 米处（相机距离 1.45），使用深色背景与 headlight 光照，并关闭 TF 标签、缩小坐标轴。仿真会默认显示 URDF、规划轨迹与 `/robot_description`；真机桥接在传 `--urdf`、`--mesh-base` 后同样显示机械臂，`/joint_states` 由 ArmGS 关节扩展驱动 URDF 实时运动（未传 `--joints`/`--urdf` 时仍为静态）。
+- **3D**：Lichtblick 原生 3D 渲染，用于查看点云、TF、网格与规划轨迹。默认显示桥接从对齐深度反投影出的基座系点云；相机彩色图平面默认关闭，可在面板设置中重新打开，此时 `planarProjectionFactor` 已设为 1，避免 Lichtblick 默认球面投影把画面显示成曲面。3D 默认取景对准基座前方约 0.22 米、高约 0.20 米处（相机距离 1.45），使用深色背景与 headlight 光照，并关闭 TF 标签、缩小坐标轴。仿真会默认显示 URDF、规划轨迹与 `/robot_description`；真机桥接在传 `--urdf`、`--mesh-base` 后同样显示机械臂，`/joint_states` 由 ArmGS 关节扩展驱动 URDF 实时运动（未传 `--joints`/`--urdf` 时仍为静态）。2026-12-15 真机执行期间用 `--no-camera` 模式验证了 3D 随真实关节运动。
 - **图像**：同一渲染内核的图像模式。
 - **扫描目标**：ArmGS 点选面板。首个有效点击冻结当前帧；顶面模式依次点击物体顶面中心与旁边桌面，表面模式点一次；核对基座坐标后下载 `target.json`，或点「用于轨迹测试（带入并规划）」把中心交给轨迹测试面板。点选同时接受 PNG（真机桥接）与 JPEG（仿真）压缩图，要求 color/depth/intrinsics/pick 四路同时间戳；`wrist_matrix` 为行主序，与 `handeye.json` 一致。右键、Esc 或拖动回放时间轴都会清空选择。
 - **轨迹测试**：对接 `sim/` 的 MuJoCo 仿真服务，用于验证轨迹规划与执行，而不是单独的“仿真演示”。通过 `GET /api/state` 轮询状态、`POST /api/command` 发送规划/开始执行/暂停/继续/停止/回零/复位/点动；展示规划可达性、当前关节角与末端位置、实时相机、已拍缩略图与残差。点选目标带入后会自动按当前半径/仰角/扫掠参数规划；规划只做 IK/碰撞预检，点「开始执行」才运动。它**不走桥接**，需要 `armgs_sim --serve` 同时提供 `web/dist`、REST 与 Foxglove WS；若页面由 `npm run dev`（8090）提供，面板按 `?api=`、`?connect=` 或 `http://<hostname>:8765` 推导后端地址。真机桥接模式下该面板会显示未连接，请切到「扫描目标」。
@@ -103,7 +103,7 @@ node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
 
 浏览器访问 `http://设备地址:8080/`，在顶部填入 `ws://设备地址:8765` 后连接。
 
-真机 3D 网格：把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`。实机执行 `gs_orbit --execute` 时相机由它独占，需停完整桥接；若要在执行期间看 3D 关节运动，用上面的 `--no-camera` 模式另起桥接。完整步骤与本次 dm-nx 实测见根 [README 的真机联调一节](../README.md#真机联调dm-nx2026-12-15)。
+真机 3D 网格：把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`。实机执行 `gs_orbit --execute` 时相机由它独占，需停完整桥接；若要在执行期间看 3D 关节运动，用上面的 `--no-camera` 模式另起桥接。完整步骤、两轮 24 视角实拍结果与取景调整见根 [README 的真机联调一节](../README.md#真机联调dm-nx2026-12-15)。
 
 注意事项：
 
@@ -127,7 +127,7 @@ node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
 
 只有图像、深度、内参和点选元数据具有相同的桥接时间戳时才允许点选。按针孔模型近似，未校正畸变；中心像素无效或 5×5 邻域一致性不足时拒绝点选。
 
-仿真在 3D 面板中按 50 ms（20 Hz）广播关节角，RGB-D 与点选元数据随新相机帧（约 6 Hz）一起发送，点云约 480 ms 更新。真机桥接由独立的 `piper --joints` 进程以 20 Hz 写 `/joint_states`；RGB-D 预览默认 4 fps（相机 15 fps）、点云每 2 帧一次。负载高时实测关节流约 13 Hz、彩色约 2–3 fps；只开 `--no-camera` 时稳定 20 Hz。
+仿真在 3D 面板中按 50 ms（20 Hz）广播关节角，RGB-D 与点选元数据随新相机帧（约 6 Hz）一起发送，点云约 480 ms 更新。真机桥接由独立的 `piper --joints` 进程以 20 Hz 写 `/joint_states`；RGB-D 预览默认 4 fps（相机 15 fps）、点云每 2 帧一次。负载高时实测关节流约 13 Hz、彩色约 2–3 fps；只开 `--no-camera` 时稳定 20 Hz，2026-12-15 真机运动期间 3D 随动正常。
 
 仿真服务的 REST、WebSocket 与静态站点同占 8765 端口；真机桥接也默认使用 8765，因此同一端口不要同时启动两者。仿真接口字段见 [sim/docs/api.md](../sim/docs/api.md)。
 

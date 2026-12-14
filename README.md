@@ -1,6 +1,6 @@
 # ArmGS
 
-ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈、离线手眼标定和 3DGS 到位自动采集。支持 PiPER 环绕运动采集，尚未实现 3DGS 训练。另提供无实机可跑的 MuJoCo 仿真与 Web 上位机演示（见[下文](#mujoco-仿真与自动采集演示)）。2026-12-15 已在 dm-nx 完成真机静态联调（相机、点选、74 航点预检、3D 关节显示），实机低速运动待现场确认。
+ArmGS 使用 Bazel 管理 C++20、Rust 和 AArch64 交叉编译。提供视角规划、RGB-D 采集、机械臂反馈、离线手眼标定和 3DGS 到位自动采集。支持 PiPER 环绕运动采集，尚未实现 3DGS 训练。另提供无实机可跑的 MuJoCo 仿真与 Web 上位机演示（见[下文](#mujoco-仿真与自动采集演示)）。2026-12-15 已在 dm-nx 以 10% 速度完成真机自动环绕拍摄：两次 24 视角采集、运动中的 3D 关节随动与结束后相机恢复，最终数据为 `orbit_real02`（见[真机联调](#真机联调dm-nx2026-12-15)）。
 
 ## 目录结构
 
@@ -191,7 +191,7 @@ bazel-bin/gs_orbit --calibration captures/calib/handeye.json \
 
 采用 [AgileX piper_sdk 0.6.2](https://pypi.org/project/piper-sdk/0.6.2/) 默认带偏移的改进 DH 参数和仓库所用 piper-sdk-rs 仿真 URDF 关节限位。阻尼最小二乘求解沿用上一点关节角。预检按末端直线和四元数插值，每 3 mm 或 0.01 rad 以内采样，并在关节空间加密至单轴步长不超过 0.01 rad。检查非相邻胶囊体自碰撞及环境碰撞。执行时读取关节反馈，检查实测碰撞和到位关节偏差（每轴 0.035 rad 以内）。
 
-**实机运动尚未验证。** 2026-12-15 已在 dm-nx 上完成相机、CAN 反馈、点选目标、`target.json`、`gs_orbit --target --scene` 74 航点预检与 3D 显示的静态联调（见下节），但本次会话未使能/移动真机；首次实机执行前仍需核对本机型号、关节零偏、限位和工具坐标系。采样可能遗漏点间碰撞，胶囊体不包含未建模的线缆或夹具，MoveL 控制器实际选解及插值也可能有差异。需独立验证整条路径，包含从当前位置到首点的移动。
+**实机低速采集已验证的范围与边界。** 2026-12-15 在 dm-nx 上以 10% 速度完成两次自动环绕拍摄（每次 24 视角、约 2 分钟），包括从折叠位到首点的关节空间移动、从上一轮末位到新首点的笛卡尔接近，以及执行中 3D 机械臂随真实关节运动（见下节）。已验证的只是这一台 PiPER、单个玩偶场景、44° 前方弧和有人值守的低速运行；位姿精度/重复性、异常与急停恢复、其他物体或更大范围均未验证。采样可能遗漏点间碰撞，胶囊体不包含未建模的线缆或夹具，MoveL 控制器实际选解及插值也可能有差异；新场景/新轨迹仍需独立核对。
 
 - 实机执行需要已使能、已设定低速的 CAN MoveL 模式。加 `--setup-mode [PERCENT]` 可由程序请求 CAN 控制并设定速度百分比（默认 10）；不加时程序不改变速度。确保没有其他控制器同时发指令，并准备独立急停。
 - 确认路径后将机械臂定位到首行位姿，使用相同参数并追加 `--execute --can can1 --output captures/orbit01`（按实际接口替换），去掉 CSV 重定向。执行时重新计算轨迹，不读取修改后的 CSV。起点容差 2 mm 和 0.015 rad。首帧保存成功后开始逐点移动，拍摄时记录实测位姿，输出格式同下节。
@@ -203,13 +203,20 @@ bazel-bin/gs_orbit --calibration captures/calib/handeye.json \
 
 设备：Jetson Orin NX（aarch64），Orbbec Gemini 305 走 USB3；PiPER 通过 USB-CAN 适配器（`gs_usb`）接在 `can1`。
 
-**已完成的静态联调**
+**已完成的实机验证**
 
-- **相机**：`gs_telemetry --fps 15` 稳定采样，桥接预览约 2–3 fps 彩色/深度、约 1 Hz 点云；浏览器同时连接时 `gs_telemetry` 仍持续运行。必须让旧桥接/`gs_telemetry` 正常退出再重启，强杀会让相机残留在未关闭状态，下一次打开容易首帧超时。
-- **点选**：上位机点小黄鸭顶面 + 桌面，得到基座中心 `(0.3699, 0.0013, 0.1204)` m，并下载 `target.json`；见 [real_target_pick.png](web/docs/images/real_target_pick.png)。
-- **规划**：同一 `target.json` 以观察位种子（[examples/scene_dm_nx.json](examples/scene_dm_nx.json)）通过 IK/碰撞预检，输出 74 航点。当前机械臂在折叠位，直接以当前关节为种子会报 `joint outside URDF limits`；实机执行应从观察位种子出发并加 `--goto-start-joint`。
-- **3D**：桥接以 `--joints` 发布 20 Hz `/joint_states`、以 `--urdf` + `--mesh-base` 发布 URDF；浏览器加载 11 个 DAE 网格，机械臂姿态与当前关节一致；见 [real_3d_arm.png](web/docs/images/real_3d_arm.png)。
-- **当前机械臂状态**：仍在折叠位、未使能（`enabled_mask=0`、`is_enabled=0`），本次会话未发送任何运动指令。关节空间到首点的胶囊检查未发现桌面/物体碰撞，只在折叠起始段出现保守自碰撞告警（模型包络；实机已处于该姿态）。
+- **相机与桥接**：`gs_telemetry --fps 15` 稳定采样，桥接预览约 2–3 fps 彩色/深度、约 1 Hz 点云；浏览器同时连接时 `gs_telemetry` 仍持续运行。必须让旧桥接/`gs_telemetry` 正常退出再重启，强杀会让相机残留在未关闭状态，下一次打开容易首帧超时。
+- **点选与首轮规划**：上位机点小黄鸭顶面 + 桌面，得到基座中心 `(0.3699, 0.0013, 0.1204)` m 并下载 `target.json`（[real_target_pick.png](web/docs/images/real_target_pick.png)）。以观察位种子（[examples/scene_dm_nx.json](examples/scene_dm_nx.json)）通过 IK/碰撞预检，输出 74 航点。折叠位直接以当前关节为种子会报 `joint outside URDF limits`，因此首轮从观察位种子出发并加 `--goto-start-joint`。
+- **首轮拍摄（`orbit_real01`）**：从折叠位 MoveJ 11 步到首点，10% 速度走 74 航点 / 24 视角，约 1 分 54 秒，`robot_status=0` 全程无故障，结束 `Saved 24 views`。数据在 `~/captures/orbit_real01`。这一轮暴露了取景问题：`top + table` 中心 `z=0.1204` m 是玩偶顶面与桌面的中点，而玩偶站在约 0.12 m 高的绿色支架上，中心落在支架顶，画面只拍到腿和支架，玩偶头部被裁掉（见下方对比图上半部分）。
+- **重构图第二轮（`orbit_real02`，最终采用）**：把中心抬到 `z=0.17` m（玩偶中部）、包围球半径 `0.06` m，`radius 0.17`、仰角 `40/48/56°`、`8×3=24` 视角、`72` 航点；从 `orbit_real01` 末位用 `--goto-start` 笛卡尔接近（16 步、0.167 m / 0.92 rad）到新首点。没有用 `--goto-start-joint`：胶囊检查显示当前末位到新首点的关节空间插值会让腕部相机扫过玩偶（241 个采样中 120 个与包围球相交），而笛卡尔直线接近全程无碰撞且 IK 连续。执行约 1 分 53 秒，`Saved 24 views`，无故障；数据在 `~/captures/orbit_real02`，本地副本 `captures/orbit_real02`。24 帧均包含玩偶正脸、身体、腿和支架；头顶最上沿仍略被画幅裁掉（848×530、vFOV≈66°；再抬中心或加大半径的候选会被 IK/限位拒绝）。
+- **3D 随动**：执行时停完整桥接、另起 `--no-camera` 关节桥接，3D 机械臂随真实关节运动（[real_3d_follow.png](web/docs/images/real_3d_follow.png)）。修复了 `--no-camera` 只声明 `/robot_description` 却不发送的问题：现在每秒向已连接观看者重发 URDF，3D 才能加载网格并随 `/joint_states` 运动；补了回归测试，web 测试 43/43。
+- **结束后状态**：已重启完整桥接（相机+关节+URDF），相机/点云/3D 正常（[real_final.png](web/docs/images/real_final.png)）。机械臂仍使能、停在 `orbit_real02` 最后一个视角（仰角 56°、方位 202°），`robot_status=0`、无故障；没有自动回零命令，需人工/示教回位或另规划。
+
+![两轮取景对比：上为首轮 orbit_real01（头部被裁），下为重构图的 orbit_real02](web/docs/images/real_orbit_compare.png)
+
+![重构图的单帧：玩偶正脸、身体、腿与支架](web/docs/images/real_orbit_view.png)
+
+**最终采用的目标与场景**：`~/Projects/real_target2.json`（同 [examples/target_dm_nx_doll.json](examples/target_dm_nx_doll.json)，`center_m.z` 由 0.1204 调到 0.17，`note` 说明原因）与 `~/Projects/scene_real2.json`（同 [examples/scene_dm_nx_doll.json](examples/scene_dm_nx_doll.json)，`object_radius_m=0.06`，观察位种子）。首轮使用 `~/Projects/real_target.json` 与 `~/Projects/scene_dm_nx.json`（`object_radius_m=0.05`）。
 
 **启动命令**（部署目录 `~/Projects/armgs-web`；静态站点 8080，桥接 8765）
 
@@ -227,7 +234,7 @@ node share/bridge.mjs --calibration ~/captures/calib/handeye.json \
 
 URDF 里的 `package://agx_arm_description/agx_arm_urdf/` 由 `--mesh-base` 指向静态服务器，因此要把 `sim/model/agx_arm_urdf` 放到 `share/web/model/agx_arm_urdf`。`share/bridge.mjs` 是 `npm run build` 的打包产物；设备上还需有带 `--joints` 的 `bin/piper` 和带 `--fps` 的 `bin/gs_telemetry`。
 
-**实机执行步骤**（尚未执行）
+**实机执行步骤**（2026-12-15 已执行；保留可复现命令）
 
 1. 停掉完整桥接，确认 `gs_telemetry` 已退出，把相机释放给 `gs_orbit`；两者不能同时打开 G305。
 2. 若希望执行时 3D 仍随关节运动，另起只发布关节/URDF 的桥接（`--no-camera`，不占相机）：
@@ -238,7 +245,7 @@ URDF 里的 `package://agx_arm_description/agx_arm_urdf/` 由 `--mesh-base` 指�
      --mesh-base "http://<设备地址>:8080/model/agx_arm_urdf/" --host 0.0.0.0
    ```
 
-3. 低速执行；`--setup-mode 10` 会请求使能并切 CAN MoveL，`--goto-start-joint` 先走关节空间到首点，然后按 24 视角/74 航点环绕拍摄：
+3. 首轮从折叠位执行（保留用于对比；`--setup-mode 10` 请求使能并切 CAN MoveL，`--goto-start-joint` 先走关节空间到首点，74 航点）：
 
    ```sh
    ./bin/gs_orbit --calibration ~/captures/calib/handeye.json \
@@ -248,9 +255,19 @@ URDF 里的 `package://agx_arm_description/agx_arm_urdf/` 由 `--mesh-base` 指�
      --setup-mode 10 --goto-start-joint --execute --can can1 --output ~/captures/orbit_real01
    ```
 
-4. 完成后重启完整桥接查看最终姿态与相机；真机臂停在最后一个视角，需要人工/示教回位或再规划。
+4. 第二轮从首轮末位执行（最终数据；`--goto-start` 用笛卡尔直线接近到新首点，72 航点）：
 
-> 安全：`--setup-mode` 会真实使能机械臂，`--goto-start-joint` 会真实运动；先确认现场无人、急停在手边。本次会话没有执行第 3 步，等现场确认后再做。
+   ```sh
+   ./bin/gs_orbit --calibration ~/captures/calib/handeye.json \
+     --target ~/Projects/real_target2.json \
+     --radius 0.17 --start 158 --sweep 44 --elevation 40 --layer 48 --layer 56 --count 8 \
+     --scene ~/Projects/scene_real2.json \
+     --setup-mode 10 --goto-start --execute --can can1 --output ~/captures/orbit_real02
+   ```
+
+5. 完成后重启完整桥接查看最终姿态与相机；真机臂停在最后一个视角，需要人工/示教回位或再规划。
+
+> 安全：`--setup-mode` 会真实使能机械臂，`--goto-start`/`--goto-start-joint` 会真实运动；先确认现场无人、急停在手边。本次两轮均在现场确认后以 10% 速度执行；同一时间只有 `gs_orbit --execute` 发送运动指令，另起的关节桥接只读 CAN 反馈。程序退出不失能，Ctrl-C 不能替代急停。
 
 ## 3DGS 自动采集
 
