@@ -3,7 +3,7 @@ import type { SaveConfig } from "@lichtblick/suite-base/types/panels";
 
 /** 面板布局与配置的本地持久化。保持简单：只存本地上位机自身需要的东西。 */
 
-export type PanelId = "armgs" | "threeD" | "image";
+export type PanelId = "armgs" | "threeD" | "image" | "sim";
 
 export type PanelState = {
   id: PanelId;
@@ -19,7 +19,7 @@ export type AppState = {
 
 const STORAGE_KEY = "armgs.viewer.state";
 // 每次调整面板默认配置时递增，旧版本保存的布局会按新默认迁移一次。
-const STATE_VERSION = 2;
+const STATE_VERSION = 3;
 
 /**
  * 3D 面板默认显示桥接反投影出的点云。彩色图仍可在面板设置里重新打开，
@@ -27,22 +27,33 @@ const STATE_VERSION = 2;
  * 重新打开时显示为平面，而不是 Lichtblick 默认的球面投影。
  */
 const POINTS_TOPIC = "/armgs/points";
+const PLAN_TOPIC = "/armgs/plan";
+const URDF_TOPIC = "/robot_description";
 const POINTS_CONFIG = { visible: true, colorMode: "rgba-fields", pointSize: 2 };
+const PLAN_CONFIG = { visible: true, colorMode: "rgba-fields", pointSize: 6 };
 const COLOR_CONFIG = { visible: false, planarProjectionFactor: 1 };
+const URDF_CONFIG = { visible: true, displayMode: "visual" };
 /** Lichtblick 默认相机距离 20 米，桌面点云只有一两米，需要单独给一个取景。 */
 function cameraState() {
   return {
-    distance: 1.6,
+    distance: 1.45,
     perspective: true,
     phi: 60,
     target: [0, 0, 0],
-    targetOffset: [0.35, 0.03, 0.22],
+    targetOffset: [0.22, 0.0, 0.20],
     targetOrientation: [0, 0, 0, 1],
     thetaOffset: 45,
     fovy: 45,
     near: 0.05,
     far: 100,
   };
+}
+
+/** URDF 与腕部相机的坐标系常驻，隐藏坐标轴避免遮挡机械臂；如需要可在面板设置里重新打开。 */
+function hiddenFrames() {
+  const frames = ["base", "base_link", "link1", "link2", "link3", "link4", "link5", "link6",
+    "flange_link", "gripper_base", "gripper_link", "gripper_link1", "gripper_link2", "camera"];
+  return Object.fromEntries(frames.map((frame) => [`frame:${frame}`, { visible: false }]));
 }
 
 export function defaultState(): AppState {
@@ -59,15 +70,20 @@ export function defaultState(): AppState {
           cameraState: cameraState(),
           topics: {
             [POINTS_TOPIC]: { ...POINTS_CONFIG },
+            [PLAN_TOPIC]: { ...PLAN_CONFIG },
+            [URDF_TOPIC]: { ...URDF_CONFIG },
             "/armgs/color": { ...COLOR_CONFIG },
           },
           // 关掉 TF 标签并缩小坐标轴，避免近距离观察点云时文字和箭头挡住画面。
           // 深色背景能让白墙、桌面等浅色点云从背景里分出来。
           scene: {
             backgroundColor: "#0d141b",
+            mainLightMode: "headlight",
+            directionalLightIntensity: 3.6,
+            hemisphereLightIntensity: 2.0,
             transforms: { showLabel: false, axisScale: 0.4 },
           },
-          transforms: {},
+          transforms: hiddenFrames(),
         },
       },
       {
@@ -81,8 +97,9 @@ export function defaultState(): AppState {
         },
       },
       { id: "armgs", title: "扫描目标", config: {} },
+      { id: "sim", title: "仿真", config: {} },
     ],
-    activePanel: "armgs",
+    activePanel: "sim",
   };
 }
 
@@ -112,11 +129,17 @@ function migratePanel(panel: PanelState): PanelState {
       scene: {
         ...scene,
         backgroundColor: "#0d141b",
+        mainLightMode: scene.mainLightMode ?? "headlight",
+        directionalLightIntensity: scene.directionalLightIntensity ?? 3.6,
+        hemisphereLightIntensity: scene.hemisphereLightIntensity ?? 2.0,
         transforms: { showLabel: false, axisScale: 0.4 },
       },
+      transforms: hiddenFrames(),
       topics: {
         ...topics,
         [POINTS_TOPIC]: { ...topics[POINTS_TOPIC], ...POINTS_CONFIG },
+        [PLAN_TOPIC]: { ...topics[PLAN_TOPIC], ...PLAN_CONFIG },
+        [URDF_TOPIC]: { ...topics[URDF_TOPIC], ...URDF_CONFIG },
         "/armgs/color": { ...topics["/armgs/color"], ...COLOR_CONFIG },
       },
     },
@@ -134,17 +157,25 @@ export function loadState(): AppState {
       return defaultState();
     }
     const legacy = parsed.version !== STATE_VERSION;
+    const panels = parsed.panels.map((panel) => {
+      const normalized: PanelState = {
+        id: panel.id,
+        title: panel.title ?? panel.id,
+        config: panel.config ?? {},
+      };
+      return legacy ? migratePanel(normalized) : normalized;
+    });
+    // 旧布局补上 MuJoCo 仿真面板；默认激活仿真，方便直接查看机械臂。
+    if (legacy && !panels.some((panel) => panel.id === "sim")) {
+      panels.push({ id: "sim", title: "仿真", config: {} });
+    }
+    const activePanel = panels.some((panel) => panel.id === parsed.activePanel)
+      ? (parsed.activePanel as PanelId)
+      : panels[0]!.id;
     return {
       version: STATE_VERSION,
-      panels: parsed.panels.map((panel) => {
-        const normalized: PanelState = {
-          id: panel.id,
-          title: panel.title ?? panel.id,
-          config: panel.config ?? {},
-        };
-        return legacy ? migratePanel(normalized) : normalized;
-      }),
-      activePanel: parsed.activePanel ?? parsed.panels[0]!.id,
+      panels,
+      activePanel,
     };
   } catch {
     return defaultState();

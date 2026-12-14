@@ -73,18 +73,24 @@ test("旧版 3D 配置自动补上点云并关闭相机图像平面", () => {
   globalThis.localStorage = { getItem: () => JSON.stringify(saved) };
   try {
     const migrated = loadState();
-    assert.equal(migrated.version, 2);
+    assert.equal(migrated.version, 3);
     const config = migrated.panels[0].config;
     assert.equal(config.followTf, "base");
     assert.equal(config.topics["/armgs/points"].visible, true);
     assert.equal(config.topics["/armgs/points"].colorMode, "rgba-fields");
+    assert.equal(config.topics["/armgs/plan"].visible, true);
+    assert.equal(config.topics["/robot_description"].visible, true);
+    assert.equal(config.topics["/robot_description"].displayMode, "visual");
     assert.equal(config.topics["/armgs/color"].visible, false);
     assert.equal(config.topics["/armgs/color"].planarProjectionFactor, 1);
-    assert.equal(config.cameraState.distance, 1.6);
+    assert.equal(config.cameraState.distance, 1.45);
     assert.equal(config.cameraState.near, 0.05);
     assert.equal(config.scene.backgroundColor, "#0d141b");
     assert.equal(config.scene.transforms.showLabel, false);
     assert.equal(config.scene.transforms.axisScale, 0.4);
+    // 旧布局补上仿真面板，且原扫描目标面板保留。
+    assert.equal(migrated.panels.some((panel) => panel.id === "sim"), true);
+    assert.equal(migrated.panels.some((panel) => panel.id === "armgs"), true);
 
     // 用户之后主动打开彩色平面时，不再被迁移覆盖。
     config.topics["/armgs/color"].visible = true;

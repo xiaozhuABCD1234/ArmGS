@@ -6,18 +6,21 @@ import type { PanelAdapter, PanelHostProps } from "./PanelHost";
 import PanelHost from "./PanelHost";
 import ConnectionBar from "./ConnectionBar";
 import { ArmgsPanelAdapter } from "../panels/armgs";
+import { SimPanelAdapter } from "../panels/sim";
 import { ImagePanelAdapter, ThreeDPanelAdapter } from "../panels/threeD";
 
 const PANEL_TYPES: Record<PanelId, string> = {
   armgs: "armgs",
   threeD: "3D",
   image: "Image",
+  sim: "Sim",
 };
 
 const PANEL_ADAPTERS: Record<PanelId, PanelAdapter> = {
   armgs: ArmgsPanelAdapter,
   threeD: ThreeDPanelAdapter,
   image: ImagePanelAdapter,
+  sim: SimPanelAdapter,
 };
 
 type PanePanel = {
@@ -65,7 +68,14 @@ export default function Workspace({ state, onChange }: WorkspaceProps): React.JS
       }}
     >
       <ConnectionBar />
-      <div style={{ display: "grid", gridTemplateColumns: `${split}% 6px 1fr`, minHeight: 0 }}>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: `${split}% 6px minmax(0, 1fr)`,
+          minHeight: 0,
+          minWidth: 0,
+        }}
+      >
         <Pane panel={primary} onConfigChange={updateConfig} />
         <div
           onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
@@ -77,7 +87,16 @@ export default function Workspace({ state, onChange }: WorkspaceProps): React.JS
           style={{ cursor: "col-resize", background: "#1d2a36" }}
           title="拖动调整宽度"
         />
-        <div style={{ display: "grid", gridTemplateRows: "30px 1fr", minWidth: 0, minHeight: 0 }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateRows: "30px minmax(0, 1fr)",
+            gridTemplateColumns: "minmax(0, 1fr)",
+            minWidth: 0,
+            minHeight: 0,
+            overflow: "hidden",
+          }}
+        >
           <nav style={{ display: "flex", gap: 2, background: "#16212b", borderBottom: "1px solid #223140" }}>
             {sidePanels.map((panel) => (
               <button
@@ -113,8 +132,17 @@ function Pane({ panel, onConfigChange }: PaneProps): React.JSX.Element {
   // Keep adapter closures and renderer caches scoped to one player session.
   const playerId = useMessagePipeline((state) => state.playerState.playerId);
   return (
-    <section style={{ display: "grid", gridTemplateRows: "1fr", minWidth: 0, minHeight: 0 }}>
-      <div style={{ position: "relative", minHeight: 0 }}>
+    <section
+      style={{
+        display: "grid",
+        gridTemplateRows: "minmax(0, 1fr)",
+        gridTemplateColumns: "minmax(0, 1fr)",
+        minWidth: 0,
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+    >
+      <div style={{ position: "relative", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
         <PanelHost
           key={JSON.stringify([playerId, panel.id])}
           panelId={panel.id}
