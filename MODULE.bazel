@@ -39,3 +39,10 @@ http(
     sha256 = "b8cb0ef2dd7f57f18933997c9934bb1fa962594f701cd5a8d3c2c80541559372",
     build_file = "//third_party/nlohmann:json.BUILD",
 )
+
+http(
+    name = "mujoco",
+    urls = ["https://github.com/google-deepmind/mujoco/releases/download/4.1.0/mujoco-4.1.0-linux-x86_64.tar.gz"],
+    sha256 = "37ccefc17bbd880239337c1a51622140b19287769130acb619ceccf921eae8a7",
+    build_file = "//third_party/mujoco:mujoco.BUILD",
+)

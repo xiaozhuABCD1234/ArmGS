@@ -1,0 +1,9 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_import")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "stb_image_write",
+    hdrs = ["stb_image_write.h"],
+    includes = ["."],
+)

@@ -39,7 +39,7 @@ cc_library(
     includes = ["include"],
     local_defines = ["ARMGS_VERSION=\\\"" + module_version() + "\\\""],
     deps = [":hand_eye", "@nlohmann_json//:json"],
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//tests:__pkg__", "//sim:__pkg__"],
 )
 
 cc_library(
